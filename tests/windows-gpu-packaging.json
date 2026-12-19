@@ -1,51 +1,46 @@
 {
-  "release": "b10809",
-  "archive_sha256": "97e50b3ef0cdd2cb4d5afd446a9006b3496bee6c0d0ba7083d32f36075771870",
+  "release": "b10813",
+  "archive_sha256": "c0fc5ade21e745d61182c4b6e7cc64ce94d417bb5588a6325de5831b7307f429",
   "files": [
     {
       "file": "llama-server.exe",
       "bytes": 9216,
-      "sha256": "cb29f66008d4d73cce17cab2c2569ab318eb244b0b2ca2a15024b44d90dfcd3f"
+      "sha256": "bf16259ba42fab125509406e3e196a4b554408cccabc9afdfb2bdf66750451aa"
     },
     {
       "file": "llama-server-impl.dll",
       "bytes": 8896000,
-      "sha256": "5db481a019e574d3bc99d8e32ed5005bbd56771ebec69883b37733fff6c48f3d"
+      "sha256": "50f8b73690637ebc79e1c37e2e6604e32c71c523af590bbcbcb3de3442380286"
     },
     {
       "file": "ggml-vulkan.dll",
       "bytes": 55572992,
-      "sha256": "1de644099e17e5f67a77d4f0a1212b064bcaba2d43505fbd0d2508b08824828e"
+      "sha256": "0950f3ea9b427d249aa6b3df0f8f3f3497bc7a7fa564a8d02e173f5bd2ed5a4d"
     },
     {
       "file": "ggml-base.dll",
       "bytes": 796160,
-      "sha256": "8d8fbcafd82ab958b5b7a08a6f13139fd35b16311f2c5ab923dd5e3592d1e059"
+      "sha256": "92d1011e9c2c1444b777e90fdaa863b1721705be2e49dbc996a597043e21f6a3"
     },
     {
       "file": "ggml.dll",
       "bytes": 79872,
-      "sha256": "ace83896f205f4bf2ecd3a31f9681867084d808ad847cd61da83efcbc6485cf8"
+      "sha256": "875ea3f243f5f37ee6071c39f169f76b99fa1566f32931754f332d58ab5565d7"
     },
     {
       "file": "llama.dll",
-      "bytes": 3125248,
-      "sha256": "50e60280f97845b049b3d228f89b4eb233808c9b59926e5e9c6cdc686aabfc43"
+      "bytes": 3143168,
+      "sha256": "f73da20e6ff67b9b3085103d84ce59ca3410c708db51e21279b9d2e72eb31a10"
     },
     {
       "file": "llama-common.dll",
       "bytes": 7798272,
-      "sha256": "e181c980342287ef5f1f4c99d888d14257e099c03fdb7fb97092350944ec9f09"
+      "sha256": "173f6d1fc5a94dca673aed73d62b547a2bf054b1c058d993f98f989d01eafe07"
     },
     {
       "file": "libomp.dll",
       "bytes": 768000,
       "sha256": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c"
-    },
-    {
-      "file": "LICENSE",
-      "bytes": 1078,
-      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
     },
     {
       "file": "LICENSE-LLVM-OpenMP",

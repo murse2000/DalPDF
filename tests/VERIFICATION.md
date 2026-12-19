@@ -183,3 +183,14 @@ Apple 공증 및 Windows Authenticode 서명은 미적용이며, 업데이트 �
 - 최종 태그 CI `35441067444`에서 macOS 90개/Windows 89개 일반 테스트와 두 플랫폼 전체·경량 패키지 빌드 성공. Windows 실행 중 파일 교체, 잠금 시간 초과, 읽기 전용 오류, 기본 앱 등록 보존, 모델 없는 경량 설치 거부 검사도 통과.
 - 공개 릴리즈 https://github.com/murse2000/DalPDF/releases/tag/v0.1.4 및 원격 태그 `be3348b38749b5716b19ed08e4c025b2beac6744` 확인. 비인증 latest/download/latest.json이 배포 피드와 바이트 단위 일치하며 버전 0.1.4, 기존 모델 SHA256, 전체·경량 4개 서명 연결 확인.
 - 체크섬 대상 10개 파일의 GitHub SHA256이 SHA256SUMS.txt와 일치. 직접 내려받은 피드·서명·경량 패키지 7개 SHA256 확인. Mac/Windows 경량 패키지 실제 서명 및 모델 GGUF 제외 확인. Windows 경량 배포 파일의 정상 서명 허용·변조 거부 테스트 통과. 전체 대용량 패키지는 이 단계에서 다시 내려받지 않음.
+
+## 2026-12-20 v0.1.5 암호 PDF 열기 및 배포 검증
+
+- 암호 PDF 회귀 테스트 추가: AES-256 사용자 암호 문서 `tests/encrypted.pdf`에서 암호 없음·오답 구분, 올바른 암호로 열기, 편집·저장·실행 취소·다시 실행, 인쇄용 사본, 페이지 추출 시 원본 암호 유지 확인. 인쇄만 허용한 `tests/encrypted-restricted.pdf`에서 읽기 전용·텍스트 추출/주석/페이지 추출 차단 확인.
+- `pdfium-render` 0.9.4가 지원하지 않는 AES-256 보안 핸들러 revision 5·6의 권한을 PDFium 함수 직접 호출로 판별. 평문 문서에 세션 암호를 전달하는 인쇄 사본도 정상 열림 확인.
+- 로컬 검사 통과: `npm run check`, Node 25개, Rust 23개 통과·8개 ignored, Vitest 28개, 업데이트/기본 앱 16개. Windows CI에서 `truncated_answers_retry_without_losing_evidence` 테스트 서버가 비동기 리스너의 소켓을 물려받아 `WouldBlock`으로 실패하던 문제를 blocking 소켓 고정으로 수정하고 5회 반복 통과 확인.
+- `llama.cpp b10809` Windows CPU ZIP이 GitHub에서 507바이트 BlockList XML로 손상되어 빌드가 실패. 같은 날짜의 정상 배포본 `b10813`으로 엔진·자산 SHA256·macOS 엔진 경로(`acceleration.rs`)·라이선스 고지를 갱신. 실제 모델 번역 테스트(`actual_model_translates_all_document_blocks`) 통과: "The driver controls the motor speed using a PWM signal." → "드라이버는 PWM 신호를 사용하여 모터의 속도를 조절합니다."
+- 로컬 Windows NSIS 전체 설치 파일 빌드 성공(`DalPDF_0.1.5_x64-setup.exe`, 1,941,297,395바이트). 실제 release `dalpdf.exe`에 `tests/encrypted.pdf`를 전달해 WebView2 UI 확인: 암호 대화상자 표시 → 오답 시 "암호가 올바르지 않습니다. 다시 입력해 주세요."와 재입력 → `dalpdf-open` 입력 후 12페이지 문서 열림.
+- 최종 CI `50510420142`에서 macOS/Windows 검증·테스트·전체/경량 패키지 빌드 성공, release job 성공. 공개 릴리즈 https://github.com/murse2000/DalPDF/releases/tag/v0.1.5 및 원격 태그 `90ca91c195f13136b2f353f440527ef1c9ee69ca` 확인. 비인증 `latest/download/latest.json` 200 응답, 버전 0.1.5, 기존 모델 SHA256 `0ce20058cc0ed6b6c9213bb383589327e458c12ffce0842fc96867042d669c75`, 전체·경량 4개 서명 URL 연결 확인.
+- 체크섬 대상 10개 파일의 GitHub SHA256이 SHA256SUMS.txt와 일치. 직접 내려받은 latest.json·경량 패키지 2개·서명 2개 SHA256 일치 확인. macOS 경량 앱 tar.gz에 `translation/mac/llama-b10813` 경로 포함과 모델 GGUF 제외 확인. Windows·macOS 경량 패키지 모두 기존 공개키로 서명 검증 및 변조 거부 테스트 통과.
+- Windows Vulkan 패키지 `b10813` ZIP(SHA256 `c0fc5ade21e745d61182c4b6e7cc64ce94d417bb5588a6325de5831b7307f429`)의 파일별 해시·imports를 `tests/windows-gpu-packaging.json`에 갱신. ZIP에 `LICENSE`가 없어 빌드 스크립트가 raw b10813 LICENSE를 엔진 폴더에 추가함. Windows 경량 설치 파일 내부의 모델 제외는 7-Zip 없이 직접 확인하지 않았고 설치기 CI 테스트와 서명 검증으로 대체. Windows 실기기 설치·전체 편집·인쇄와 Vulkan GPU 실행은 미검증.

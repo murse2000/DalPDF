@@ -42,7 +42,7 @@ DalZip의 곰·초승달 브랜드와 남색 유리 질감을 적용한 Windows/
 
 모델 캐시는 `app_local_data_dir/models/<SHA256>.gguf`에 저장되며 문서 내용은 전송하지 않습니다. 모델 변경 시 `src-tauri/model.sha256`과 다운로드 원본 URL을 함께 갱신해야 합니다. 앱, 릴리즈 피드와 Windows 경량 설치 훅은 같은 해시 파일을 읽습니다.
 
-Windows 버전은 macOS에서 교차 빌드했습니다. 실제 Windows 기기에서 설치·실행·편집 검증은 아직 하지 못했습니다. 배포용 Apple 공증 및 Windows 코드 서명은 적용하지 않았습니다.
+Windows 버전은 GitHub Actions의 Windows runner에서 빌드합니다. 실제 Windows 기기에서 로컬 빌드 앱으로 암호 PDF 열기 UI를 검증했으며, 설치 파일 설치·전체 편집·인쇄는 아직 실기기에서 검증하지 못했습니다. 배포용 Apple 공증 및 Windows 코드 서명은 적용하지 않았습니다.
 
 ## 개발 및 검증
 
