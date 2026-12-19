@@ -68,7 +68,8 @@ $('app').innerHTML = `
  <footer id="statusbar"><div class="status-left"><button id="check-update">업데이트 확인</button><span id="status">문서를 열어 시작하세요.</span></div><form id="jump-form" aria-label="페이지 이동"><button id="previous-page" type="button" title="이전 페이지" disabled>${icon('chevron-left')}</button><input id="jump" type="number" min="1" value="1" aria-label="이동할 페이지" disabled><span id="count">/ —</span><button id="next-page" type="button" title="다음 페이지" disabled>${icon('chevron-right')}</button></form><span id="page-status">DalPDF · 0.1.4</span></footer>
 </main>
 <div id="toast" role="status"></div><div id="busy" hidden><div class="spinner"></div><span id="busy-label">처리 중…</span></div><div id="drop" hidden>${icon('file-plus-2')}PDF를 놓아 주세요</div>
-<dialog id="split-dialog"><form method="dialog"><h2>PDF 쪼개기</h2><p>새 PDF로 저장할 페이지를 입력하세요.</p><label>페이지 범위<input id="range" placeholder="예: 1-3, 5, 8-10" required></label><small>입력한 순서대로 추출합니다. 원본은 유지됩니다.</small><div class="dialog-actions"><button value="cancel">취소</button><button id="extract" type="button" class="primary">추출하여 저장</button></div></form></dialog>`;
+<dialog id="split-dialog"><form method="dialog"><h2>PDF 쪼개기</h2><p>새 PDF로 저장할 페이지를 입력하세요.</p><label>페이지 범위<input id="range" placeholder="예: 1-3, 5, 8-10" required></label><small>입력한 순서대로 추출합니다. 원본은 유지됩니다.</small><div class="dialog-actions"><button value="cancel">취소</button><button id="extract" type="button" class="primary">추출하여 저장</button></div></form></dialog>
+<dialog id="password-dialog" class="password-dialog"><form method="dialog"><h2>암호가 걸린 PDF</h2><p class="password-file" id="password-filename"></p><p class="password-hint">이 PDF를 열려면 암호를 입력하세요.</p><label>암호<input id="password-input" type="password" autocomplete="off" required></label><p id="password-error" class="password-error" role="alert" hidden></p><div class="dialog-actions"><button id="password-cancel" type="button">취소</button><button id="password-submit" type="submit" value="ok" class="primary">열기</button></div></form></dialog>`;
 createIcons({ icons });
 accelerationPanel(document.getElementById('translation')!);
 const api = <T>(request: Record<string, unknown>): Promise<T> => invoke<T>('pdf', { request });
@@ -125,16 +126,44 @@ async function task<T>(label: string, work: () => Promise<T>): Promise<T | undef
  finally { busy = false; $('busy').hidden = true; thumbnails.schedule(); }
 }
 async function discard() { return !dirty || await ask('저장하지 않은 변경 사항이 있습니다. 변경 사항을 버리고 다른 문서를 열까요?', { title:'DalPDF', kind:'warning' }); }
-async function pickPDF(path?: string) {
- if (busy || !await discard()) return;
- const choice = path ?? await open({ filters:[{name:'PDF',extensions:['pdf']}],multiple:false });
- if (typeof choice !== 'string') return;
- await task('PDF를 여는 중…', async () => {
-  const result = await api<Doc>({op:'open',path:choice});
-  resetTranslation(); annotations.resetDocument(); editHistory.reset(); doc = result; current = 0; dirty = false; editing = false; selected = null; objectPage = -1; objectRotation = 'None'; cache.clear();
-  $('welcome').hidden = true; $('workspace').hidden = false; $('toolbar').hidden = false; $('inspector').hidden = true;
-  $('viewport').scrollTop = 0; update(); layout(); await draw();
+const PASSWORD_REQUIRED='PASSWORD_REQUIRED', PASSWORD_INCORRECT='PASSWORD_INCORRECT';
+let opening=false;
+function askPassword(filename:string, incorrect:boolean):Promise<string|null>{
+ const dialog=$<HTMLDialogElement>('password-dialog'), input=$<HTMLInputElement>('password-input'), error=$('password-error');
+ $('password-filename').textContent=filename;
+ error.textContent=incorrect?'암호가 올바르지 않습니다. 다시 입력해 주세요.':'';
+ error.hidden=!incorrect;
+ input.value=''; dialog.returnValue='';
+ return new Promise(resolve=>{
+  dialog.onclose=()=>{const value=dialog.returnValue==='ok'?input.value:null;input.value='';resolve(value);};
+  dialog.showModal(); input.focus();
  });
+}
+async function showOpenedDocument(result:Doc){
+ resetTranslation(); annotations.resetDocument(); editHistory.reset(); doc = result; current = 0; dirty = false; editing = false; selected = null; objectPage = -1; objectRotation = 'None'; cache.clear();
+ $('welcome').hidden = true; $('workspace').hidden = false; $('toolbar').hidden = false; $('inspector').hidden = true;
+ $('viewport').scrollTop = 0; update(); layout(); await draw();
+}
+async function pickPDF(path?: string) {
+ if (busy || opening || !await discard()) return;
+ opening=true;
+ try {
+  const choice = path ?? await open({ filters:[{name:'PDF',extensions:['pdf']}],multiple:false });
+  if (typeof choice !== 'string') return;
+  let password:string|undefined;
+  for(;;){
+   let result:Doc|undefined, reason='';
+   busy=true; $('busy').hidden=false; $('busy-label').textContent='PDF를 여는 중…';
+   try { result = await api<Doc>({op:'open',path:choice,...(password===undefined?{}:{password})}); }
+   catch(e){ reason=String(e); }
+   finally { busy=false; $('busy').hidden=true; }
+   if(result){ await showOpenedDocument(result); return; }
+   if(reason!==PASSWORD_REQUIRED&&reason!==PASSWORD_INCORRECT){ toast(reason); return; }
+   const entered=await askPassword(choice.split(/[\\/]/).pop()!,reason===PASSWORD_INCORRECT);
+   if(entered===null)return;
+   password=entered;
+  }
+ } finally { opening=false; thumbnails.schedule(); }
 }
 function update() {
  if (!doc) return;
@@ -289,6 +318,7 @@ $('sidebar-toggle').onclick=()=>{
  createIcons({icons});if(!hidden)thumbnails.schedule();
 };
 $('open').onclick=()=>pickPDF();$('welcome-open').onclick=()=>pickPDF();$('read').onclick=()=>mode(false);$('edit').onclick=()=>mode(true);$('close-edit').onclick=()=>mode(false);
+$('password-cancel').onclick=()=>$<HTMLDialogElement>('password-dialog').close('cancel');
 const printDocument=printAction({
  available:()=>Boolean(doc),occupied:()=>busy||translating||assistant.running,
  lock:value=>{busy=value;$('app').inert=value;$('busy').hidden=!value;if(value)$('busy-label').textContent='인쇄 대화상자를 준비하는 중…';else thumbnails.schedule();},

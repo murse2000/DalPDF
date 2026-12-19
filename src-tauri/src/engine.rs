@@ -5,11 +5,103 @@ use serde_json::{json, Value};
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+// 프론트엔드가 암호 입력 대화상자를 띄울 수 있도록 암호 오류만 구분해 전달합니다.
+pub const PASSWORD_REQUIRED: &str = "PASSWORD_REQUIRED";
+pub const PASSWORD_INCORRECT: &str = "PASSWORD_INCORRECT";
+
+fn password_error(password: Option<&str>) -> String {
+    if password.is_some() {
+        PASSWORD_INCORRECT.to_string()
+    } else {
+        PASSWORD_REQUIRED.to_string()
+    }
+}
+
+// pdfium-render 0.9.4는 AES-256(revision 5·6) 보안 핸들러의 권한 조회를 지원하지 않으므로
+// PDFium 함수를 직접 호출해 보안 핸들러 revision과 권한 비트를 읽습니다.
+static RAW_BINDINGS: OnceLock<Box<dyn PdfiumLibraryBindings>> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct Permissions {
+    revision: i32,
+    bits: u32,
+}
+
+impl Permissions {
+    // Windows에서는 c_ulong이 u32, macOS에서는 u64라 플랫폼별로 변환이 필요합니다.
+    #[allow(clippy::unnecessary_cast)]
+    fn load(path: &str, password: Option<&str>) -> Result<Self> {
+        let bindings = RAW_BINDINGS.get().ok_or("PDF 엔진을 불러오지 못했습니다.")?;
+        let handle = unsafe { bindings.FPDF_LoadDocument(path, password) };
+        if handle.is_null() {
+            let code = unsafe { bindings.FPDF_GetLastError() } as u32;
+            return Err(if code == PdfiumInternalError::PasswordError as u32 {
+                password_error(password)
+            } else {
+                "문서 권한을 읽지 못했습니다.".into()
+            });
+        }
+        let revision = unsafe { bindings.FPDF_GetSecurityHandlerRevision(handle) };
+        let bits = unsafe { bindings.FPDF_GetDocPermissions(handle) } as u32;
+        unsafe { bindings.FPDF_CloseDocument(handle) };
+        Ok(Self { revision, bits })
+    }
+
+    fn can_print_high_quality(&self) -> bool {
+        match self.revision {
+            -1 => true,
+            2 => self.bits & (1 << 2) != 0,
+            _ => self.bits & (1 << 2) != 0 && self.bits & (1 << 11) != 0,
+        }
+    }
+
+    fn can_print_only_low_quality(&self) -> bool {
+        match self.revision {
+            -1 | 2 => false,
+            _ => self.bits & (1 << 2) != 0 && self.bits & (1 << 11) == 0,
+        }
+    }
+
+    fn can_assemble_document(&self) -> bool {
+        match self.revision {
+            -1 => true,
+            2 => self.bits & (1 << 3) != 0,
+            _ => self.bits & (1 << 10) != 0,
+        }
+    }
+
+    fn can_modify_document_content(&self) -> bool {
+        self.revision == -1 || self.bits & (1 << 3) != 0
+    }
+
+    fn can_extract_text_and_graphics(&self) -> bool {
+        match self.revision {
+            -1 => true,
+            2 => self.bits & (1 << 4) != 0,
+            _ => self.bits & (1 << 9) != 0,
+        }
+    }
+
+    fn can_add_or_modify_text_annotations(&self) -> bool {
+        self.revision == -1 || self.bits & (1 << 5) != 0
+    }
+}
+
+fn open_document<'a>(pdfium: &'a Pdfium, path: &str, password: Option<&str>) -> Result<PdfDocument<'a>> {
+    pdfium.load_pdf_from_file(path, password).map_err(|e| match e {
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+            password_error(password)
+        }
+        e => err(e),
+    })
 }
 
 #[derive(Deserialize, Debug)]
@@ -120,6 +212,8 @@ pub struct TranslationPage {
 pub struct Session<'a> {
     pub doc: PdfDocument<'a>,
     path: String,
+    password: Option<String>,
+    permissions: Permissions,
     undo: Vec<tempfile::NamedTempFile>,
     redo: Vec<tempfile::NamedTempFile>,
     revision: u64,
@@ -127,7 +221,15 @@ pub struct Session<'a> {
 }
 
 pub fn bind(path: &Path) -> Result<Pdfium> {
+    // 문서 하나를 열 때마다 파일을 두 번 읽지 않도록 권한 조회용 함수 테이블을 한 번만 보관합니다.
+    let _ = RAW_BINDINGS.set(Pdfium::bind_to_library(path).map_err(err)?);
     Ok(Pdfium::new(Pdfium::bind_to_library(path).map_err(err)?))
+}
+
+impl Session<'_> {
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
 }
 
 #[cfg(test)]
@@ -148,7 +250,8 @@ fn snapshot(doc: &PdfDocument) -> Result<tempfile::NamedTempFile> {
 }
 
 // 같은 디렉터리에 완성본을 쓰고 재열기를 검증한 후 교체합니다.
-fn save_atomic(pdfium: &Pdfium, doc: &PdfDocument, path: &str) -> Result<()> {
+// PDFium은 암호 문서를 저장할 때 원본 암호화를 유지하므로 검증에도 같은 암호를 사용합니다.
+fn save_atomic(pdfium: &Pdfium, doc: &PdfDocument, path: &str, password: Option<&str>) -> Result<()> {
     let target = Path::new(path);
     let dir = target
         .parent()
@@ -158,7 +261,7 @@ fn save_atomic(pdfium: &Pdfium, doc: &PdfDocument, path: &str) -> Result<()> {
     doc.save_to_file(file.path()).map_err(err)?;
     file.as_file().sync_all().map_err(err)?;
     {
-        let check = pdfium.load_pdf_from_file(file.path(), None).map_err(err)?;
+        let check = pdfium.load_pdf_from_file(file.path(), password).map_err(err)?;
         if check.pages().len() != doc.pages().len() {
             return Err("저장 결과의 페이지 수가 일치하지 않습니다.".into());
         }
@@ -211,7 +314,7 @@ fn info(s: &Session) -> Result<Value> {
         .map(|r| json!({"width":r.width().value,"height":r.height().value}))
         .collect();
     Ok(
-        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.doc.permissions().can_modify_document_content().map_err(err)?}),
+        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.permissions.can_modify_document_content()}),
     )
 }
 
@@ -239,15 +342,16 @@ pub fn handle<'a>(
     req: Request,
 ) -> Result<Value> {
     if let Request::Open { path, password } = req {
-        let doc = pdfium
-            .load_pdf_from_file(&path, password.as_deref())
-            .map_err(err)?;
+        let doc = open_document(pdfium, &path, password.as_deref())?;
         if doc.pages().is_empty() {
             return Err("페이지가 없는 PDF입니다.".into());
         }
+        let permissions = Permissions::load(&path, password.as_deref())?;
         let next = Session {
             doc,
             path,
+            password,
+            permissions,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
@@ -258,12 +362,21 @@ pub fn handle<'a>(
         return Ok(result);
     }
     let s = state.as_mut().ok_or("PDF를 먼저 열어 주세요.")?;
+    let password = s.password.clone();
     match req {
         Request::Info => info(s),
         Request::DocumentText { path, start, count } => {
-            let external = path.as_deref().map(|p| pdfium.load_pdf_from_file(p, None)).transpose().map_err(err)?;
+            let external = path.as_deref().map(|p| {
+                open_document(pdfium, p, None).map_err(|e| {
+                    if e == PASSWORD_REQUIRED { "암호가 걸린 PDF는 비교할 수 없습니다.".to_string() } else { e }
+                })
+            }).transpose()?;
+            let permissions = match path.as_deref() {
+                Some(p) => Permissions::load(p, None)?,
+                None => s.permissions,
+            };
             let document = external.as_ref().unwrap_or(&s.doc);
-            if !document.permissions().can_extract_text_and_graphics().map_err(err)? { return Err("문서의 텍스트 추출 권한이 없습니다.".into()); }
+            if !permissions.can_extract_text_and_graphics() { return Err("문서의 텍스트 추출 권한이 없습니다.".into()); }
             let total = document.pages().len();
             if start < 0 || start >= total || !(1..=8).contains(&count) { return Err("텍스트를 읽을 페이지 범위를 확인하세요.".into()); }
             let mut pages = Vec::new();
@@ -292,12 +405,7 @@ pub fn handle<'a>(
             )))
         }
         Request::TranslationBackground { page, width } => {
-            if !s
-                .doc
-                .permissions()
-                .can_extract_text_and_graphics()
-                .map_err(err)?
-            {
+            if !s.permissions.can_extract_text_and_graphics() {
                 return Err("문서의 텍스트 추출 권한이 없습니다.".into());
             }
             // 표시용 한 페이지만 복제하므로 원본과 편집 이력은 바뀌지 않습니다.
@@ -329,12 +437,7 @@ pub fn handle<'a>(
             )))
         }
         Request::PageText { page } => {
-            if !s
-                .doc
-                .permissions()
-                .can_extract_text_and_graphics()
-                .map_err(err)?
-            {
+            if !s.permissions.can_extract_text_and_graphics() {
                 return Err("문서의 텍스트 추출 권한이 없습니다.".into());
             }
             let page = s.doc.pages().get(page).map_err(err)?;
@@ -431,24 +534,23 @@ pub fn handle<'a>(
             Ok(json!(true))
         }
         Request::PrintSnapshot { path } => {
-            let permissions = s.doc.permissions();
-            if !permissions.can_print_high_quality().map_err(err)? && !permissions.can_print_only_low_quality().map_err(err)? {
+            if !s.permissions.can_print_high_quality() && !s.permissions.can_print_only_low_quality() {
                 return Err("이 PDF는 인쇄가 허용되지 않습니다.".into());
             }
             let target = Path::new(&path);
             if target == Path::new(&s.path) || target.canonicalize().ok().zip(Path::new(&s.path).canonicalize().ok()).is_some_and(|(a,b)| a==b) {
                 return Err("인쇄용 사본은 원본과 다른 경로여야 합니다.".into());
             }
-            save_atomic(pdfium, &s.doc, &path)?;
+            save_atomic(pdfium, &s.doc, &path, password.as_deref())?;
             Ok(json!({"saved":true}))
         }
         Request::Save { path } => {
-            save_atomic(pdfium, &s.doc, &path)?;
+            save_atomic(pdfium, &s.doc, &path, password.as_deref())?;
             s.path = path;
             info(s)
         }
         Request::Extract { pages, path } => {
-            if !s.doc.permissions().can_assemble_document().map_err(err)? {
+            if !s.permissions.can_assemble_document() {
                 return Err("문서의 페이지 추출 권한이 없습니다.".into());
             }
             if Path::new(&path) == Path::new(&s.path) {
@@ -462,14 +564,14 @@ pub fn handle<'a>(
                     .copy_page_from_document(&s.doc, p, end)
                     .map_err(err)?;
             }
-            save_atomic(pdfium, &out, &path)?;
+            save_atomic(pdfium, &out, &path, None)?;
             Ok(json!(true))
         }
         Request::Undo | Request::Redo => {
             let undo = matches!(req, Request::Undo);
             let stack = if undo { &mut s.undo } else { &mut s.redo };
             let file = stack.last().ok_or("되돌릴 작업이 없습니다.")?;
-            let doc = pdfium.load_pdf_from_file(file.path(), None).map_err(err)?;
+            let doc = pdfium.load_pdf_from_file(file.path(), password.as_deref()).map_err(err)?;
             let current = snapshot(&s.doc)?;
             s.doc = doc;
             // 열린 파일을 이력에서 유지해 Windows에서도 수명을 보장합니다.
@@ -504,10 +606,10 @@ pub fn handle<'a>(
             let annotation_edit = matches!(&req, Request::AddHighlight { .. } | Request::AddNote { .. }
                 | Request::EditAnnotation { .. } | Request::MoveAnnotation { .. } | Request::DeleteAnnotation { .. });
             let allowed = if annotation_edit {
-                s.doc.permissions().can_add_or_modify_text_annotations()
+                s.permissions.can_add_or_modify_text_annotations()
             } else {
-                s.doc.permissions().can_modify_document_content()
-            }.map_err(err)?;
+                s.permissions.can_modify_document_content()
+            };
             if !allowed {
                 return Err("문서의 내용 수정 권한이 없습니다.".into());
             }
@@ -524,7 +626,7 @@ pub fn handle<'a>(
                 }
                 Err(e) => {
                     s.doc = pdfium
-                        .load_pdf_from_file(before.path(), None)
+                        .load_pdf_from_file(before.path(), password.as_deref())
                         .map_err(err)?;
                     s.backing = Some(before);
                     Err(e)
@@ -574,12 +676,7 @@ fn save_translation(
     {
         return Err("번역 PDF는 원본과 다른 이름으로 저장하세요.".into());
     }
-    if !session
-        .doc
-        .permissions()
-        .can_extract_text_and_graphics()
-        .map_err(err)?
-    {
+    if !session.permissions.can_extract_text_and_graphics() {
         return Err("문서의 텍스트 추출 권한이 없습니다.".into());
     }
     let font_bytes: &[u8] = match font {
@@ -715,7 +812,7 @@ fn save_translation(
         }
         page.regenerate_content().map_err(err)?;
     }
-    save_atomic(pdfium, &output, path)
+    save_atomic(pdfium, &output, path, None)
 }
 
 fn mutate(pdfium: &Pdfium, doc: &mut PdfDocument, req: Request) -> Result<()> {
@@ -724,8 +821,9 @@ fn mutate(pdfium: &Pdfium, doc: &mut PdfDocument, req: Request) -> Result<()> {
             return Err("합칠 파일을 선택하세요.".into());
         }
         for path in paths {
-            let other = pdfium.load_pdf_from_file(&path, None).map_err(err)?;
-            if !other.permissions().can_assemble_document().map_err(err)? {
+            let other = open_document(pdfium, &path, None)
+                .map_err(|e| if e == PASSWORD_REQUIRED { "암호가 걸린 PDF는 합칠 수 없습니다.".to_string() } else { e })?;
+            if !Permissions::load(&path, None)?.can_assemble_document() {
                 return Err("합칠 문서의 페이지 추출 권한이 없습니다.".into());
             }
             doc.pages_mut().append(&other).map_err(err)?;
@@ -1218,6 +1316,85 @@ mod tests {
         for input in ["", "0", "4", "3-1", "1-2-3", "1,", "-1"] {
             assert!(page_range(input, 3).is_err(), "{input}");
         }
+    }
+    #[test]
+    fn encrypted_document_requires_password_and_opens_with_it() {
+        let pdfium = test_pdfium();
+        // tests/encrypted.pdf는 tests/sample.pdf를 pypdf AES-256으로 암호화한 테스트 문서입니다.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/encrypted.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let mut state = None;
+        assert_eq!(
+            handle(&pdfium, &mut state, Request::Open { path: path.clone(), password: None }).unwrap_err(),
+            PASSWORD_REQUIRED
+        );
+        assert!(state.is_none());
+        assert_eq!(
+            handle(&pdfium, &mut state, Request::Open { path: path.clone(), password: Some("wrong".into()) }).unwrap_err(),
+            PASSWORD_INCORRECT
+        );
+        assert!(state.is_none());
+
+        let opened = handle(&pdfium, &mut state, Request::Open { path, password: Some("dalpdf-open".into()) }).unwrap();
+        let page_count = opened["pages"].as_array().unwrap().len();
+        assert!(page_count > 0);
+        assert_eq!(opened["editable"], true);
+        assert!(handle(&pdfium, &mut state, Request::Render { page: 0, width: 300 }).is_ok());
+        assert!(handle(&pdfium, &mut state, Request::PageText { page: 0 }).is_ok());
+
+        // 암호로 연 문서도 편집·저장·실행 취소가 원본 암호 없이 동작해야 합니다.
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("saved.pdf");
+        handle(&pdfium, &mut state, Request::AddNote { page: 0, x: 0.2, y: 0.2, text: "암호 문서 메모".into() }).unwrap();
+        handle(&pdfium, &mut state, Request::Save { path: output.to_string_lossy().into() }).unwrap();
+        // PDFium은 저장할 때도 암호화를 유지하므로 같은 암호로 다시 열려야 합니다.
+        let reopened = pdfium.load_pdf_from_file(&output, Some("dalpdf-open")).unwrap();
+        assert_eq!(reopened.pages().len() as usize, page_count);
+        assert!(pdfium.load_pdf_from_file(&output, None).is_err());
+        let mut saved_state = None;
+        assert_eq!(
+            handle(&pdfium, &mut saved_state, Request::Open { path: output.to_string_lossy().into(), password: None }).unwrap_err(),
+            PASSWORD_REQUIRED
+        );
+        handle(&pdfium, &mut saved_state, Request::Open { path: output.to_string_lossy().into(), password: Some("dalpdf-open".into()) }).unwrap();
+        handle(&pdfium, &mut state, Request::Undo).unwrap();
+        handle(&pdfium, &mut state, Request::Redo).unwrap();
+
+        let print_path = dir.path().join("print.pdf");
+        handle(&pdfium, &mut state, Request::PrintSnapshot { path: print_path.to_string_lossy().into() }).unwrap();
+        assert!(pdfium.load_pdf_from_file(&print_path, Some("dalpdf-open")).is_ok());
+
+        let extracted = dir.path().join("extracted.pdf");
+        handle(&pdfium, &mut state, Request::Extract { pages: "1".into(), path: extracted.to_string_lossy().into() }).unwrap();
+        assert!(pdfium.load_pdf_from_file(&extracted, None).is_ok());
+    }
+    #[test]
+    fn password_argument_is_ignored_for_unprotected_document() {
+        // 인쇄용 사본이 평문인데도 세션 암호를 함께 전달하므로 평문 문서가 열리는지 확인합니다.
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain.pdf");
+        fixture(&pdfium, &path, 1);
+        let document = pdfium.load_pdf_from_file(&path, Some("ignored")).unwrap();
+        assert_eq!(document.pages().len(), 1);
+    }
+    #[test]
+    fn encrypted_document_permissions_follow_security_handler_bits() {
+        let pdfium = test_pdfium();
+        // 인쇄만 허용하고 수정·텍스트 추출·페이지 조립을 막은 AES-256 문서입니다.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/encrypted-restricted.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let mut state = None;
+        let opened = handle(&pdfium, &mut state, Request::Open { path, password: Some("dalpdf-open".into()) }).unwrap();
+        assert_eq!(opened["editable"], false);
+        assert!(handle(&pdfium, &mut state, Request::Render { page: 0, width: 300 }).is_ok());
+        assert!(handle(&pdfium, &mut state, Request::PageText { page: 0 }).is_err());
+        assert!(handle(&pdfium, &mut state, Request::AddNote { page: 0, x: 0.2, y: 0.2, text: "메모".into() }).is_err());
+        assert!(handle(&pdfium, &mut state, Request::Extract { pages: "1".into(), path: "unused.pdf".into() }).is_err());
     }
     #[test]
     fn annotations_save_move_undo_and_rotated_coordinates() {

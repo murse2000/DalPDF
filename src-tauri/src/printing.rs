@@ -33,9 +33,13 @@ fn temporary_pdf()->Result<tempfile::TempPath,String>{
 }
 
 #[cfg(target_os="macos")]
-fn platform_print(app:tauri::AppHandle,_sender:mpsc::Sender<crate::Job>,path:PathBuf,_current:usize)->Result<bool,String>{
+fn platform_print(app:tauri::AppHandle,sender:mpsc::Sender<crate::Job>,path:PathBuf,_current:usize)->Result<bool,String>{
     let (tx,rx)=mpsc::channel();
-    app.run_on_main_thread(move||{let _=tx.send(crate::printing_macos::print(&path));}).map_err(|e|e.to_string())?;
+    sender.send(crate::Job::PrintPassword(tx)).map_err(|_|"PDF 작업기가 종료되었습니다.".to_string())?;
+    let password=rx.recv().map_err(|_|"인쇄 암호 응답을 받지 못했습니다.".to_string())??;
+    let password=password.as_str().map(str::to_string);
+    let (tx,rx)=mpsc::channel();
+    app.run_on_main_thread(move||{let _=tx.send(crate::printing_macos::print(&path,password.as_deref()));}).map_err(|e|e.to_string())?;
     rx.recv().map_err(|_|"인쇄 창 응답을 받지 못했습니다.".to_string())?
 }
 #[cfg(target_os="windows")]

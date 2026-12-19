@@ -22,6 +22,8 @@ enum Job {
     PrintInfo(std::path::PathBuf,mpsc::Sender<Reply>),
     #[cfg(target_os="windows")]
     Print(std::path::PathBuf,printing_windows::Settings,mpsc::Sender<Reply>),
+    #[cfg(target_os="macos")]
+    PrintPassword(mpsc::Sender<Reply>),
 }
 struct Worker(mpsc::Sender<Job>);
 struct PendingFile(Mutex<Option<String>>);
@@ -87,9 +89,11 @@ fn main() {
                             Job::Pdf(request,reply)=>(match &engine {Ok(pdfium)=>engine::handle(pdfium,&mut session,request),Err(e)=>Err(format!("PDF 엔진을 불러오지 못했습니다: {e}"))},reply),
                             Job::Export(request,reply)=>(match &engine {Ok(pdfium)=>assistant_export::export(pdfium,request),Err(e)=>Err(format!("PDF 엔진을 불러오지 못했습니다: {e}"))},reply),
                             #[cfg(target_os="windows")]
-                            Job::PrintInfo(path,reply)=>(match &engine {Ok(pdfium)=>printing_windows::inspect(pdfium,&path),Err(e)=>Err(e.clone())},reply),
+                            Job::PrintInfo(path,reply)=>(match &engine {Ok(pdfium)=>printing_windows::inspect(pdfium,&path,session.as_ref().and_then(|s|s.password())),Err(e)=>Err(e.clone())},reply),
                             #[cfg(target_os="windows")]
-                            Job::Print(path,settings,reply)=>(match &engine {Ok(pdfium)=>printing_windows::print(pdfium,&path,settings),Err(e)=>Err(e.clone())},reply),
+                            Job::Print(path,settings,reply)=>(match &engine {Ok(pdfium)=>printing_windows::print(pdfium,&path,settings,session.as_ref().and_then(|s|s.password())),Err(e)=>Err(e.clone())},reply),
+                            #[cfg(target_os="macos")]
+                            Job::PrintPassword(reply)=>(Ok(session.as_ref().and_then(|s|s.password()).map_or(serde_json::Value::Null,|p|serde_json::json!(p))),reply),
                         };
                         let _ = reply.send(result);
                     }

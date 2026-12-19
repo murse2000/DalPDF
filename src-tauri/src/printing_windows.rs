@@ -33,13 +33,13 @@ pub fn dialog(owner:usize,total:usize,current:usize)->Result<Option<Settings>,St
     Ok(Some(settings))
 }
 
-pub fn inspect(pdfium:&Pdfium,path:&Path)->Result<serde_json::Value,String>{
-    let document=pdfium.load_pdf_from_file(path,None).map_err(|e|e.to_string())?;
+pub fn inspect(pdfium:&Pdfium,path:&Path,password:Option<&str>)->Result<serde_json::Value,String>{
+    let document=pdfium.load_pdf_from_file(path,password).map_err(|e|e.to_string())?;
     Ok(serde_json::json!(document.pages().len()))
 }
 
-pub fn print(pdfium:&Pdfium,path:&Path,settings:Settings)->Result<serde_json::Value,String>{
-    let document=pdfium.load_pdf_from_file(path,None).map_err(|e|e.to_string())?;
+pub fn print(pdfium:&Pdfium,path:&Path,settings:Settings,password:Option<&str>)->Result<serde_json::Value,String>{
+    let document=pdfium.load_pdf_from_file(path,password).map_err(|e|e.to_string())?;
     let dc=settings.dc as HDC;
     let area=unsafe{(GetDeviceCaps(dc,HORZRES as i32),GetDeviceCaps(dc,VERTRES as i32))};
     let dpi=unsafe{(GetDeviceCaps(dc,LOGPIXELSX as i32),GetDeviceCaps(dc,LOGPIXELSY as i32))};
