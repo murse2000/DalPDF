@@ -50,7 +50,7 @@ pub fn detect(base: &Path) -> Result<Device, String> {
 }
 
 pub fn engine(windows: bool, gpu: bool) -> &'static str {
-    if !windows { "translation/mac/llama-b10809/llama-server" }
+    if !windows { "translation/mac/llama-b10813/llama-server" }
     else if gpu { "translation/windows-vulkan/llama-server.exe" }
     else { "translation/windows/llama-server.exe" }
 }
