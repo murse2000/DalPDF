@@ -1,8 +1,8 @@
 DalPDF 내장 번역
 
-실행 엔진: llama.cpp b10809 (MIT)
+실행 엔진: llama.cpp b10813 (MIT)
 Windows CPU 및 Vulkan GPU 엔진을 함께 포함합니다. Vulkan 드라이버는 그래픽 카드 제조사에서 제공합니다.
-https://github.com/ggml-org/llama.cpp/releases/tag/b10809
+https://github.com/ggml-org/llama.cpp/releases/tag/b10813
 플랫폼별 엔진 폴더에 원본 LICENSE 및 포함 라이브러리 라이선스를 동봉합니다.
 
 기반 모델: Qwen/Qwen3-4B-Instruct-2507 (Apache License 2.0)

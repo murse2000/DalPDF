@@ -13,9 +13,9 @@ sys.stdout.reconfigure(encoding='utf-8')
 root = pathlib.Path(__file__).resolve().parents[1] / 'src-tauri' / 'translation'
 platform = sys.argv[1] if len(sys.argv) > 1 else ('windows' if sys.platform == 'win32' else 'mac')
 assets = {
-    'mac': ('llama-b10809-bin-macos-arm64.tar.gz', '7d692df9e1e386e62f1c12b843903218041e6cd74c9415aa39a7ed3176f9eaa2'),
-    'windows': ('llama-b10809-bin-win-cpu-x64.zip', '9df3158ed228a641a4b127942d7f459f24c9e13f04682659d05c00c80099b6b5'),
-    'windows-vulkan': ('llama-b10809-bin-win-vulkan-x64.zip', '97e50b3ef0cdd2cb4d5afd446a9006b3496bee6c0d0ba7083d32f36075771870')
+    'mac': ('llama-b10813-bin-macos-arm64.tar.gz', '4fb93490ec4adddcf7474a192e22e84a649c7a6ee543fa64c21380272cc47de5'),
+    'windows': ('llama-b10813-bin-win-cpu-x64.zip', '523fc42384dca95b29a610edfd830d77f509d735abe75ad7678551ce4824cd33'),
+    'windows-vulkan': ('llama-b10813-bin-win-vulkan-x64.zip', 'c0fc5ade21e745d61182c4b6e7cc64ce94d417bb5588a6325de5831b7307f429')
 }
 def digest(path):
     with path.open('rb') as file:
@@ -33,7 +33,7 @@ def download(url, path, sha=None):
 name, sha = assets[platform]
 with tempfile.TemporaryDirectory(prefix='dalpdf-translation-') as folder:
     archive = pathlib.Path(folder) / name
-    download('https://github.com/ggml-org/llama.cpp/releases/download/b10809/' + name, archive, sha)
+    download('https://github.com/ggml-org/llama.cpp/releases/download/b10813/' + name, archive, sha)
     destination = root / platform
     destination.mkdir(parents=True, exist_ok=True)
     if name.endswith('.zip'):
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='dalpdf-translation-') as folder:
         with tarfile.open(archive) as file:
             file.extractall(destination, filter='data')
 if platform.startswith('windows'):
-    download('https://raw.githubusercontent.com/ggml-org/llama.cpp/b10809/LICENSE', destination / 'LICENSE', '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d')
+    download('https://raw.githubusercontent.com/ggml-org/llama.cpp/b10813/LICENSE', destination / 'LICENSE', '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d')
 download('https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q3_K_S.gguf', root / 'model/model.gguf', (root.parent / 'model.sha256').read_text().strip())
 download('https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/resolve/main/LICENSE', root / 'model/LICENSE')
 print('내장 번역 엔진과 모델 검증 완료:', platform)
