@@ -433,6 +433,8 @@ mod assistant_tests {
                         assert!(started.elapsed() < Duration::from_secs(5));
                         std::thread::sleep(Duration::from_millis(5));
                     };
+                    // Windows에서는 비동기 리스너에서 accept한 소켓이 비동기 모드를 물려받을 수 있습니다.
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     let mut header = Vec::new();
                     while !header.ends_with(b"\r\n\r\n") {
