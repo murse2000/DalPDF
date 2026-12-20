@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 use zeroize::Zeroizing;
 
@@ -58,76 +58,6 @@ fn password_error(path: &str, password: Option<&str>) -> ApiError {
         ApiError::PasswordIncorrect { path: path.to_string() }
     } else {
         ApiError::PasswordRequired { path: path.to_string() }
-    }
-}
-
-// pdfium-render 0.9.4는 AES-256(revision 5·6) 보안 핸들러의 권한 조회를 지원하지 않으므로
-// PDFium 함수를 직접 호출해 보안 핸들러 revision과 권한 비트를 읽습니다.
-static RAW_BINDINGS: OnceLock<Box<dyn PdfiumLibraryBindings>> = OnceLock::new();
-
-#[derive(Clone, Copy)]
-struct Permissions {
-    revision: i32,
-    bits: u32,
-}
-
-impl Permissions {
-    // Windows에서는 c_ulong이 u32, macOS에서는 u64라 플랫폼별로 변환이 필요합니다.
-    #[allow(clippy::unnecessary_cast)]
-    fn load(path: &str, password: Option<&str>) -> Result<Self> {
-        let bindings = RAW_BINDINGS.get().ok_or("PDF 엔진을 불러오지 못했습니다.")?;
-        let handle = unsafe { bindings.FPDF_LoadDocument(path, password) };
-        if handle.is_null() {
-            let code = unsafe { bindings.FPDF_GetLastError() } as u32;
-            return Err(if code == PdfiumInternalError::PasswordError as u32 {
-                password_error(path, password)
-            } else {
-                "문서 권한을 읽지 못했습니다.".into()
-            });
-        }
-        let revision = unsafe { bindings.FPDF_GetSecurityHandlerRevision(handle) };
-        let bits = unsafe { bindings.FPDF_GetDocPermissions(handle) } as u32;
-        unsafe { bindings.FPDF_CloseDocument(handle) };
-        Ok(Self { revision, bits })
-    }
-
-    fn can_print_high_quality(&self) -> bool {
-        match self.revision {
-            -1 => true,
-            2 => self.bits & (1 << 2) != 0,
-            _ => self.bits & (1 << 2) != 0 && self.bits & (1 << 11) != 0,
-        }
-    }
-
-    fn can_print_only_low_quality(&self) -> bool {
-        match self.revision {
-            -1 | 2 => false,
-            _ => self.bits & (1 << 2) != 0 && self.bits & (1 << 11) == 0,
-        }
-    }
-
-    fn can_assemble_document(&self) -> bool {
-        match self.revision {
-            -1 => true,
-            2 => self.bits & (1 << 3) != 0,
-            _ => self.bits & (1 << 10) != 0,
-        }
-    }
-
-    fn can_modify_document_content(&self) -> bool {
-        self.revision == -1 || self.bits & (1 << 3) != 0
-    }
-
-    fn can_extract_text_and_graphics(&self) -> bool {
-        match self.revision {
-            -1 => true,
-            2 => self.bits & (1 << 4) != 0,
-            _ => self.bits & (1 << 9) != 0,
-        }
-    }
-
-    fn can_add_or_modify_text_annotations(&self) -> bool {
-        self.revision == -1 || self.bits & (1 << 5) != 0
     }
 }
 
@@ -204,6 +134,10 @@ pub enum Request {
         page: i32,
         index: usize,
     },
+    RotatePage { page: i32, clockwise: bool },
+    MovePage { from: i32, to: i32 },
+    DeletePage { page: i32 },
+    InsertBlankPage { index: i32 },
     Save {
         path: String,
     },
@@ -252,7 +186,6 @@ pub struct Session<'a> {
     path: String,
     // 마지막 Arc가 해제될 때 평문 암호를 0으로 덮어씁니다.
     password: Option<Arc<Zeroizing<String>>>,
-    permissions: Permissions,
     undo: Vec<tempfile::NamedTempFile>,
     redo: Vec<tempfile::NamedTempFile>,
     revision: u64,
@@ -264,8 +197,6 @@ fn bind_error(e: PdfiumError) -> ApiError {
 }
 
 pub fn bind(path: &Path) -> Result<Pdfium> {
-    // 문서 하나를 열 때마다 파일을 두 번 읽지 않도록 권한 조회용 함수 테이블을 한 번만 보관합니다.
-    let _ = RAW_BINDINGS.set(Pdfium::bind_to_library(path).map_err(bind_error)?);
     Ok(Pdfium::new(Pdfium::bind_to_library(path).map_err(bind_error)?))
 }
 
@@ -348,6 +279,7 @@ pub fn page_range(input: &str, count: i32) -> Result<Vec<i32>> {
 }
 
 fn info(s: &Session) -> Result<Value> {
+    // PDFium의 페이지 크기는 회전이 반영된 가로·세로 값입니다.
     let sizes: Vec<_> = s
         .doc
         .pages()
@@ -357,7 +289,7 @@ fn info(s: &Session) -> Result<Value> {
         .map(|r| json!({"width":r.width().value,"height":r.height().value}))
         .collect();
     Ok(
-        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.permissions.can_modify_document_content(),"encrypted":s.password.is_some()}),
+        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.doc.permissions().can_modify_document_content().map_err(err)?,"encrypted":s.password.is_some()}),
     )
 }
 
@@ -389,13 +321,11 @@ pub fn handle<'a>(
         if doc.pages().is_empty() {
             return Err("페이지가 없는 PDF입니다.".into());
         }
-        let permissions = Permissions::load(&path, password.as_deref())?;
         let password = password.map(|value| Arc::new(Zeroizing::new(value)));
         let next = Session {
             doc,
             path,
             password,
-            permissions,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
@@ -416,12 +346,8 @@ pub fn handle<'a>(
                 Some(p) => Some(open_document(pdfium, p, file_password.as_deref())?),
                 None => None,
             };
-            let permissions = match path.as_deref() {
-                Some(p) => Permissions::load(p, file_password.as_deref())?,
-                None => s.permissions,
-            };
             let document = external.as_ref().unwrap_or(&s.doc);
-            if !permissions.can_extract_text_and_graphics() { return Err("문서의 텍스트 추출 권한이 없습니다.".into()); }
+            if !document.permissions().can_extract_text_and_graphics().map_err(err)? { return Err("문서의 텍스트 추출 권한이 없습니다.".into()); }
             let total = document.pages().len();
             if start < 0 || start >= total || !(1..=8).contains(&count) { return Err("텍스트를 읽을 페이지 범위를 확인하세요.".into()); }
             let mut pages = Vec::new();
@@ -450,7 +376,7 @@ pub fn handle<'a>(
             )))
         }
         Request::TranslationBackground { page, width } => {
-            if !s.permissions.can_extract_text_and_graphics() {
+            if !s.doc.permissions().can_extract_text_and_graphics().map_err(err)? {
                 return Err("문서의 텍스트 추출 권한이 없습니다.".into());
             }
             // 표시용 한 페이지만 복제하므로 원본과 편집 이력은 바뀌지 않습니다.
@@ -482,7 +408,7 @@ pub fn handle<'a>(
             )))
         }
         Request::PageText { page } => {
-            if !s.permissions.can_extract_text_and_graphics() {
+            if !s.doc.permissions().can_extract_text_and_graphics().map_err(err)? {
                 return Err("문서의 텍스트 추출 권한이 없습니다.".into());
             }
             let page = s.doc.pages().get(page).map_err(err)?;
@@ -579,7 +505,8 @@ pub fn handle<'a>(
             Ok(json!(true))
         }
         Request::PrintSnapshot { path } => {
-            if !s.permissions.can_print_high_quality() && !s.permissions.can_print_only_low_quality() {
+            let permissions = s.doc.permissions();
+            if !permissions.can_print_high_quality().map_err(err)? && !permissions.can_print_only_low_quality().map_err(err)? {
                 return Err("이 PDF는 인쇄가 허용되지 않습니다.".into());
             }
             let target = Path::new(&path);
@@ -595,7 +522,7 @@ pub fn handle<'a>(
             info(s)
         }
         Request::Extract { pages, path } => {
-            if !s.permissions.can_assemble_document() {
+            if !s.doc.permissions().can_assemble_document().map_err(err)? {
                 return Err("문서의 페이지 추출 권한이 없습니다.".into());
             }
             if Path::new(&path) == Path::new(&s.path) {
@@ -635,7 +562,7 @@ pub fn handle<'a>(
             if query.trim().is_empty() {
                 return Ok(Value::Null);
             }
-            if !s.permissions.can_extract_text_and_graphics() {
+            if !s.doc.permissions().can_extract_text_and_graphics().map_err(err)? {
                 return Err("문서의 텍스트 추출 권한이 없습니다.".into());
             }
             let q = query.to_lowercase();
@@ -654,10 +581,10 @@ pub fn handle<'a>(
             let annotation_edit = matches!(&req, Request::AddHighlight { .. } | Request::AddNote { .. }
                 | Request::EditAnnotation { .. } | Request::MoveAnnotation { .. } | Request::DeleteAnnotation { .. });
             let allowed = if annotation_edit {
-                s.permissions.can_add_or_modify_text_annotations()
+                s.doc.permissions().can_add_or_modify_text_annotations()
             } else {
-                s.permissions.can_modify_document_content()
-            };
+                s.doc.permissions().can_modify_document_content()
+            }.map_err(err)?;
             if !allowed {
                 return Err("문서의 내용 수정 권한이 없습니다.".into());
             }
@@ -724,7 +651,7 @@ fn save_translation(
     {
         return Err("번역 PDF는 원본과 다른 이름으로 저장하세요.".into());
     }
-    if !session.permissions.can_extract_text_and_graphics() {
+    if !session.doc.permissions().can_extract_text_and_graphics().map_err(err)? {
         return Err("문서의 텍스트 추출 권한이 없습니다.".into());
     }
     let font_bytes: &[u8] = match font {
@@ -863,7 +790,30 @@ fn save_translation(
     save_atomic(pdfium, &output, path, None)
 }
 
-fn mutate(pdfium: &Pdfium, doc: &mut PdfDocument, req: Request) -> Result<()> {
+fn rebuild_pages<'a>(
+    pdfium: &'a Pdfium,
+    source: &PdfDocument<'_>,
+    order: &[Option<usize>],
+    blank: PdfPagePaperSize,
+) -> Result<PdfDocument<'a>> {
+    let mut output = pdfium.create_new_pdf().map_err(err)?;
+    for (position, entry) in order.iter().enumerate() {
+        match entry {
+            Some(source_page) => {
+                output
+                    .pages_mut()
+                    .copy_page_from_document(source, *source_page as i32, position as i32)
+                    .map_err(err)?;
+            }
+            None => {
+                output.pages_mut().create_page_at_index(blank, position as i32).map_err(err)?;
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn mutate<'a>(pdfium: &'a Pdfium, doc: &mut PdfDocument<'a>, req: Request) -> Result<()> {
     if let Request::Merge { paths, passwords } = req {
         if paths.is_empty() {
             return Err("합칠 파일을 선택하세요.".into());
@@ -871,12 +821,79 @@ fn mutate(pdfium: &Pdfium, doc: &mut PdfDocument, req: Request) -> Result<()> {
         for (index, path) in paths.iter().enumerate() {
             let password = passwords.get(index).and_then(|value| value.as_deref());
             let other = open_document(pdfium, path, password)?;
-            if !Permissions::load(path, password)?.can_assemble_document() {
+            if !other.permissions().can_assemble_document().map_err(err)? {
                 return Err("합칠 문서의 페이지 추출 권한이 없습니다.".into());
             }
             doc.pages_mut().append(&other).map_err(err)?;
         }
         return Ok(());
+    }
+    match req {
+        Request::RotatePage { page, clockwise } => {
+            let count = doc.pages().len();
+            if page < 0 || page >= count {
+                return Err("회전할 페이지를 확인하세요.".into());
+            }
+            let mut target = doc.pages().get(page).map_err(err)?;
+            let next = match (target.rotation().map_err(err)?, clockwise) {
+                (PdfPageRenderRotation::None, true) => PdfPageRenderRotation::Degrees90,
+                (PdfPageRenderRotation::Degrees90, true) => PdfPageRenderRotation::Degrees180,
+                (PdfPageRenderRotation::Degrees180, true) => PdfPageRenderRotation::Degrees270,
+                (PdfPageRenderRotation::Degrees270, true) => PdfPageRenderRotation::None,
+                (PdfPageRenderRotation::None, false) => PdfPageRenderRotation::Degrees270,
+                (PdfPageRenderRotation::Degrees90, false) => PdfPageRenderRotation::None,
+                (PdfPageRenderRotation::Degrees180, false) => PdfPageRenderRotation::Degrees90,
+                (PdfPageRenderRotation::Degrees270, false) => PdfPageRenderRotation::Degrees180,
+            };
+            target.set_rotation(next);
+            return Ok(());
+        }
+        Request::MovePage { from, to } => {
+            let count = doc.pages().len();
+            if from < 0 || from >= count || to < 0 || to >= count {
+                return Err("이동할 페이지를 확인하세요.".into());
+            }
+            if from == to {
+                return Ok(());
+            }
+            let mut order: Vec<usize> = (0..count as usize).collect();
+            let moved = order.remove(from as usize);
+            order.insert(to as usize, moved);
+            let pages: Vec<Option<usize>> = order.into_iter().map(Some).collect();
+            *doc = rebuild_pages(pdfium, doc, &pages, PdfPagePaperSize::a4())?;
+            return Ok(());
+        }
+        Request::DeletePage { page } => {
+            let count = doc.pages().len();
+            if page < 0 || page >= count {
+                return Err("삭제할 페이지를 확인하세요.".into());
+            }
+            if count <= 1 {
+                return Err("마지막 페이지는 삭제할 수 없습니다.".into());
+            }
+            let pages: Vec<Option<usize>> = (0..count as usize)
+                .filter(|index| *index != page as usize)
+                .map(Some)
+                .collect();
+            *doc = rebuild_pages(pdfium, doc, &pages, PdfPagePaperSize::a4())?;
+            return Ok(());
+        }
+        Request::InsertBlankPage { index } => {
+            let count = doc.pages().len();
+            if index < 0 || index > count {
+                return Err("빈 페이지를 추가할 위치를 확인하세요.".into());
+            }
+            let neighbor = (index - 1).clamp(0, count - 1);
+            let blank = {
+                let page = doc.pages().get(neighbor).map_err(err)?;
+                PdfPagePaperSize::Custom(page.width(), page.height())
+            };
+            let mut pages: Vec<Option<usize>> = (0..count as usize).map(Some).collect();
+            pages.insert(index as usize, None);
+            *doc = rebuild_pages(pdfium, doc, &pages, blank)?;
+            return Ok(());
+        }
+        _ => {}
     }
     let p = match &req {
         Request::Text { page, .. }
@@ -1496,6 +1513,71 @@ mod tests {
         let merged = handle(&pdfium, &mut state, merge(vec![Some("dalpdf-open".into())])).unwrap();
         assert_eq!(merged["pages"].as_array().unwrap().len(), 13);
         assert_eq!(merged["encrypted"], false);
+    }
+    #[test]
+    fn pages_can_be_rotated_moved_deleted_and_inserted_with_undo() {
+        fn text_at<'a>(pdfium: &'a Pdfium, state: &mut Option<Session<'a>>, page: i32) -> String {
+            handle(pdfium, state, Request::PageText { page }).unwrap()["chars"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"].as_str().unwrap())
+                .collect()
+        }
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("pages.pdf");
+        fixture(&pdfium, &input, 3);
+        let mut state = None;
+        let opened = handle(&pdfium, &mut state, Request::Open { path: input.to_string_lossy().into(), password: None }).unwrap();
+        let original_pages = opened["pages"].clone();
+        assert_eq!(original_pages.as_array().unwrap().len(), 3);
+        assert!(original_pages[0]["width"].as_f64().unwrap() < original_pages[0]["height"].as_f64().unwrap());
+
+        // 90도 회전하면 화면에 보이는 가로·세로 비율이 바뀝니다.
+        let rotated = handle(&pdfium, &mut state, Request::RotatePage { page: 0, clockwise: true }).unwrap();
+        assert!((rotated["pages"][0]["width"].as_f64().unwrap() - original_pages[0]["height"].as_f64().unwrap()).abs() < 0.01);
+        assert!((rotated["pages"][0]["height"].as_f64().unwrap() - original_pages[0]["width"].as_f64().unwrap()).abs() < 0.01);
+        assert!(handle(&pdfium, &mut state, Request::Render { page: 0, width: 300 }).is_ok());
+
+        // 3페이지를 맨 앞으로 옮기면 회전 상태를 유지한 채 순서가 바뀝니다.
+        let moved = handle(&pdfium, &mut state, Request::MovePage { from: 2, to: 0 }).unwrap();
+        assert_eq!(moved["pages"].as_array().unwrap().len(), 3);
+        assert!(text_at(&pdfium, &mut state, 0).contains("page 3"));
+        assert!(text_at(&pdfium, &mut state, 1).contains("page 1"));
+        assert!(text_at(&pdfium, &mut state, 2).contains("page 2"));
+        assert!(moved["pages"][1]["width"].as_f64().unwrap() > moved["pages"][1]["height"].as_f64().unwrap());
+
+        // 빈 페이지를 인접 페이지 크기로 추가하고 첫 페이지를 삭제합니다.
+        let inserted = handle(&pdfium, &mut state, Request::InsertBlankPage { index: 1 }).unwrap();
+        assert_eq!(inserted["pages"].as_array().unwrap().len(), 4);
+        assert_eq!(text_at(&pdfium, &mut state, 1).trim(), "");
+        let deleted = handle(&pdfium, &mut state, Request::DeletePage { page: 0 }).unwrap();
+        assert_eq!(deleted["pages"].as_array().unwrap().len(), 3);
+        assert_eq!(text_at(&pdfium, &mut state, 0).trim(), "");
+        assert!(text_at(&pdfium, &mut state, 1).contains("page 1"));
+        assert!(text_at(&pdfium, &mut state, 2).contains("page 2"));
+
+        let saved = dir.path().join("rearranged.pdf");
+        handle(&pdfium, &mut state, Request::Save { path: saved.to_string_lossy().into() }).unwrap();
+        let reopened = pdfium.load_pdf_from_file(&saved, None).unwrap();
+        assert_eq!(reopened.pages().len(), 3);
+
+        for _ in 0..4 {
+            handle(&pdfium, &mut state, Request::Undo).unwrap();
+        }
+        let restored = handle(&pdfium, &mut state, Request::Info).unwrap();
+        assert_eq!(restored["pages"], original_pages);
+        assert!(text_at(&pdfium, &mut state, 0).contains("page 1"));
+        assert!(text_at(&pdfium, &mut state, 2).contains("page 3"));
+        handle(&pdfium, &mut state, Request::Redo).unwrap();
+
+        let single = dir.path().join("single.pdf");
+        fixture(&pdfium, &single, 1);
+        let mut one = None;
+        handle(&pdfium, &mut one, Request::Open { path: single.to_string_lossy().into(), password: None }).unwrap();
+        assert!(handle(&pdfium, &mut one, Request::DeletePage { page: 0 }).is_err());
+        assert!(handle(&pdfium, &mut one, Request::MovePage { from: 0, to: 1 }).is_err());
     }
     #[test]
     fn annotations_save_move_undo_and_rotated_coordinates() {

@@ -22,6 +22,8 @@ import { askPassword } from './password-dialog';
 
 type PageSize = { width: number; height: number };
 type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean; encrypted: boolean };
+type UiTestApi = { mergePDFs: (paths: string[]) => Promise<void>; compareWith: (path: string) => Promise<void> };
+declare global { interface Window { __dalpdfTest?: UiTestApi } }
 type Obj = { display: [number,number,number,number]; index: number; kind: string; text: string | null; font: string | null; x: number; y: number; width: number; height: number; pixels: [number, number] | null };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const icon = (name: string) => `<i data-lucide="${name}"></i>`;
@@ -58,8 +60,9 @@ $('app').innerHTML = `
  <div class="side-label">페이지 도구</div>
  ${tool('split', 'scissors', 'PDF 쪼개기', 'class="nav" disabled')}
  ${tool('merge', 'combine', 'PDF 합치기', 'class="nav" disabled')}
- <div class="side-label">페이지 미리보기</div>
- <div id="page-list" aria-label="원문 페이지 미리보기"></div>
+ ${tool('add-blank-page', 'file-plus-2', '빈 페이지 추가', 'class="nav" disabled')}
+ <div class="side-label">페이지 관리</div>
+ <div id="page-list" aria-label="문서 페이지 관리"></div>
 
 </aside>
 <main>
@@ -67,7 +70,7 @@ $('app').innerHTML = `
  <section id="welcome"><div class="eyebrow">A LITTLE BEAR. A BETTER WORKFLOW.</div><h1>문서를 읽고,<br><em>생각을 이어가세요.</em></h1><p>가볍게 펼치고, 필요한 만큼 편집하세요.<br>PDF를 위한 조용하고 편안한 작업 공간.</p><img class="hero" src="/dalpdf-icon.png" alt="달베어 PDF"><button id="welcome-open" class="primary">${icon('plus')} PDF 열기</button><small>또는 PDF 파일을 이곳에 놓아 주세요</small><div class="features"><article>${icon('scroll-text')}<strong>자연스러운 읽기</strong><span>페이지를 이어 보는 연속 스크롤</span></article><article>${icon('text-cursor-input')}<strong>원본 내용 편집</strong><span>텍스트와 이미지 개체 수정</span></article><article>${icon('layers-2')}<strong>간편한 페이지 정리</strong><span>필요한 부분만 쪼개고 합치기</span></article></div></section>
  <div id="toolbar" hidden><form id="search-form">${icon('search')}<input id="search" placeholder="문서에서 찾기" aria-label="문서에서 찾기"><button title="다음 검색 결과">${icon('arrow-down')}</button></form><div class="zoom">${tool('zoom-out','minus','축소','class="icon-only"')}<button id="zoom-value">100%</button>${tool('zoom-in','plus','확대','class="icon-only"')}${tool('fit','scan','너비 맞춤','class="icon-only"')}</div>${tool('highlight','highlighter','형광펜','aria-pressed="false"')}${tool('add-note','sticky-note','메모','aria-pressed="false"')}${tool('translate-panel','languages','번역')}${tool('assistant-panel','sparkles','문서 도우미')}<div id="translation-views" hidden><button id="show-original" aria-pressed="true">원문 보기</button><button id="show-translated" aria-pressed="false">번역문 보기</button></div><span id="mode-label">연속 스크롤</span></div>
  <div id="workspace" hidden><div id="viewport" tabindex="0" aria-label="PDF 문서"><div id="pages"></div></div><aside id="inspector" hidden><div class="inspector-head"><strong>내용 편집</strong>${tool('close-edit','x','편집 닫기','class="icon-only"')}</div><p class="hint">문서의 텍스트나 이미지를 선택하세요.</p>${tool('add-image','image-plus','이미지 추가')}<div id="object-list"></div><div id="properties"></div></aside><aside id="translation" hidden><div class="inspector-head"><strong>기기 내 번역</strong>${tool('close-translation','x','번역 닫기','class="icon-only"')}</div><p class="hint">문서에서 드래그하거나 문장·문단을 눌러 선택하세요.</p><label>선택 단위<select id="selection-unit"><option value="drag">드래그</option><option value="sentence">문장</option><option value="paragraph">문단</option></select></label><label>번역 언어<select id="translation-language"><option>한국어</option><option>English</option><option>日本語</option><option>简体中文</option></select></label>${tool('translate-selected','text-select','선택 내용 번역','disabled')}${tool('explain-selected','sparkles','선택 내용 쉽게 설명','disabled')}${tool('open-glossary','book-a','번역 용어집·교정')}${tool('translate-page','languages','현재 페이지 번역')}${tool('translate-document','files','문서 전체 번역')}${tool('translate-remaining','play','남은 페이지 이어서 번역','hidden')}${tool('save-translation','download','번역 PDF 저장','disabled')}<details id="translation-typography"><summary>번역문 글꼴·크기</summary><label>글꼴<select id="translation-font"><option value="gothic">Noto Sans KR · 고딕체</option><option value="serif">Noto Serif KR · 명조체</option></select></label><label>글자 크기<select id="translation-size-mode"><option value="auto">문단에 자동 맞춤</option><option value="manual">직접 지정</option></select></label><label>크기 (pt)<input id="translation-font-size" type="number" min="6" max="72" step="1" value="12" disabled></label></details><p id="translation-source-label" class="hint">선택한 내용이 없습니다.</p><details><summary>번역 원문</summary><pre id="translation-source"></pre></details><p id="translation-status" role="status"></p><button id="cancel-translation" hidden>번역 취소</button><details id="translation-errors" hidden><summary>번역하지 못한 페이지</summary><pre id="translation-error-list"></pre></details><pre id="translation-result" aria-label="번역 결과"></pre></aside></div>
- <footer id="statusbar"><div class="status-left"><button id="check-update">업데이트 확인</button><span id="status">문서를 열어 시작하세요.</span></div><form id="jump-form" aria-label="페이지 이동"><button id="previous-page" type="button" title="이전 페이지" disabled>${icon('chevron-left')}</button><input id="jump" type="number" min="1" value="1" aria-label="이동할 페이지" disabled><span id="count">/ —</span><button id="next-page" type="button" title="다음 페이지" disabled>${icon('chevron-right')}</button></form><span id="page-status">DalPDF · 0.1.5</span></footer>
+ <footer id="statusbar"><div class="status-left"><button id="check-update">업데이트 확인</button><span id="status">문서를 열어 시작하세요.</span></div><form id="jump-form" aria-label="페이지 이동"><button id="previous-page" type="button" title="이전 페이지" disabled>${icon('chevron-left')}</button><input id="jump" type="number" min="1" value="1" aria-label="이동할 페이지" disabled><span id="count">/ —</span><button id="next-page" type="button" title="다음 페이지" disabled>${icon('chevron-right')}</button></form><span id="page-status">DalPDF · 0.1.6</span></footer>
 </main>
 <div id="toast" role="status"></div><div id="busy" hidden><div class="spinner"></div><span id="busy-label">처리 중…</span></div><div id="drop" hidden>${icon('file-plus-2')}PDF를 놓아 주세요</div>
 <dialog id="split-dialog"><form method="dialog"><h2>PDF 쪼개기</h2><p>새 PDF로 저장할 페이지를 입력하세요.</p><label>페이지 범위<input id="range" placeholder="예: 1-3, 5, 8-10" required></label><small>입력한 순서대로 추출합니다. 원본은 유지됩니다.</small><div class="dialog-actions"><button value="cancel">취소</button><button id="extract" type="button" class="primary">추출하여 저장</button></div></form></dialog>`;
@@ -77,7 +80,11 @@ const api = async <T>(request: Record<string, unknown>): Promise<T> => {
  try { return await invoke<T>('pdf', { request }); }
  catch (error) { throw toError(error); }
 };
-const thumbnails=new Thumbnails($('page-list'),page=>api<string>({op:'render',page,width:120}),go,()=>!drawing&&!scheduled&&!busy&&!$('app').classList.contains('sidebar-collapsed'));
+const thumbnails=new Thumbnails($('page-list'),page=>api<string>({op:'render',page,width:120}),go,()=>!drawing&&!scheduled&&!busy&&!$('app').classList.contains('sidebar-collapsed'),{
+ rotate:(page,clockwise)=>mutate({op:'rotate_page',page,clockwise}),
+ move:(from,to)=>mutate({op:'move_page',from,to}),
+ remove:page=>mutate({op:'delete_page',page}),
+});
 const annotations=annotationTools({
  api,identity:()=>doc,editable:()=>Boolean(doc?.editable),occupied:()=>busy||translating||assistant.running,
  enter:async()=>{assistant.close();closeTranslation();translatedView=false;viewControls();await mode(false);chosenText='';chosenPage=-1;window.getSelection()?.removeAllRanges();layout();},
@@ -165,6 +172,7 @@ function update() {
  $('filemeta').textContent = `${doc.pages.length.toLocaleString()}페이지 · ${doc.editable ? '원본 개체 편집 가능' : '읽기 전용'}${doc.encrypted ? ' · 암호 유지' : ''}`;
  getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${doc.path.split(/[\\/]/).pop()} — DalPDF`).catch(()=>{});
  for (const id of ['save','print','split','merge','jump']) ($<HTMLButtonElement>(id)).disabled = false;
+ $<HTMLButtonElement>('add-blank-page').disabled = !doc.editable;
  $<HTMLButtonElement>('edit').disabled = !doc.editable;
  $<HTMLButtonElement>('highlight').disabled=!doc.editable;$<HTMLButtonElement>('add-note').disabled=!doc.editable;
  $<HTMLButtonElement>('undo').disabled = !doc.undo; $<HTMLButtonElement>('redo').disabled = !doc.redo;
@@ -296,7 +304,9 @@ function select(o:Obj,refreshOverlay=true){
  $('delete-object').onclick=()=>mutate({op:'delete',page:objectPage,index:o.index});
 }
 async function applyEditedDocument(updated:Doc,op:string){
- if(!editHistory.commit(op))resetTranslation();doc=updated;dirty=true;cache.clear();update();const scroll=$('viewport').scrollTop;layout();$('viewport').scrollTop=scroll;await draw();if(editing)await loadObjects();
+ if(!editHistory.commit(op))resetTranslation();doc=updated;dirty=true;cache.clear();
+ current=Math.max(0,Math.min(current,doc.pages.length-1));
+ update();const scroll=$('viewport').scrollTop;layout();$('viewport').scrollTop=scroll;await draw();if(editing)await loadObjects();
 }
 async function mutate(request:Record<string,unknown>){
  return await task('PDF 내용을 적용하는 중…',async()=>{
@@ -350,6 +360,7 @@ $('add-image').onclick=()=>chooseImage();
 $('split').onclick=()=>{$<HTMLInputElement>('range').value=String(current+1);$<HTMLDialogElement>('split-dialog').showModal();};
 $('extract').onclick=async()=>{if(!doc)return;const pages=$<HTMLInputElement>('range').value;const path=await save({defaultPath:'추출.pdf',filters:[{name:'PDF',extensions:['pdf']}]});if(path){$<HTMLDialogElement>('split-dialog').close();await task('페이지를 추출하는 중…',async()=>{await api({op:'extract',pages,path});toast('선택한 페이지를 새 PDF로 저장했습니다.');});}};
 $('merge').onclick=async()=>{const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});if(Array.isArray(paths)&&paths.length)await mergePDFs(paths);};
+$('add-blank-page').onclick=()=>{if(doc?.editable)void mutate({op:'insert_blank_page',index:current+1});};
 $('jump-form').onsubmit=e=>{e.preventDefault();const value=Number($<HTMLInputElement>('jump').value);if(Number.isInteger(value)&&value>0){go(value-1);$<HTMLInputElement>('jump').value=String(current+1);}};
 $('previous-page').onclick=()=>go(current-1);$('next-page').onclick=()=>go(current+1);
 $('search-form').onsubmit=async e=>{e.preventDefault();await task('문서에서 찾는 중…',async()=>{const result=await api<{page:number}|null>({op:'search',query:$<HTMLInputElement>('search').value,start:current+1});if(result)go(result.page);else toast('검색 결과가 없습니다.');});};
@@ -390,6 +401,13 @@ window.addEventListener('unhandledrejection',e=>{e.preventDefault();void message
 
 async function openPending(){const path=await invoke<string|null>('pending_file');if(path)await pickPDF(path);}
 void listen('open-document',()=>{void openPending();}).then(openPending);
+// ui-smoke 테스트 빌드에서만 WebView2 자동화용 테스트 API를 노출합니다.
+void invoke<boolean>('ui_test_enabled').then(enabled=>{
+ if(enabled)window.__dalpdfTest={
+  mergePDFs:async paths=>{await mergePDFs(paths);},
+  compareWith:path=>assistant.compareWith(path),
+ };
+}).catch(()=>{});
 
 function resetTranslation(){
  assistant.reset();evidence=null;

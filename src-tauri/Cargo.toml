@@ -1,6 +1,6 @@
 [package]
 name = "dalpdf"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "달베어 PDF 뷰어 및 편집기"
 [build-dependencies]
@@ -33,6 +33,12 @@ strip = true
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+ui-smoke = []
 
 [dev-dependencies]
 minisign-verify = "0.2.5"
+
+# pdfium-render 0.9.4는 AES-256 보안 핸들러 revision 5·6의 권한 조회를 지원하지 않아
+# permissions.rs에 revision 5·6 매핑을 추가한 소스를 사용합니다.
+[patch.crates-io]
+pdfium-render = { path = "../vendor/pdfium-render" }

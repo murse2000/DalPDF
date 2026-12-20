@@ -1,4 +1,4 @@
-// 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 암호 PDF 열기 흐름을 검증합니다.
+// 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 암호 PDF·페이지 관리·병합·비교 흐름을 검증합니다.
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawn} from 'node:child_process';
@@ -12,8 +12,12 @@ if (process.platform !== 'win32') {
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const exe = path.resolve(process.argv[2] ?? path.join(root, 'src-tauri/target/release/dalpdf.exe'));
 const pdf = path.join(root, 'tests/encrypted.pdf');
+// 병합·비교 대상은 전체 권한이 있는 AES-256 암호 문서를 사용합니다.
+const otherPdf = path.join(root, 'tests/encrypted.pdf');
+const password = 'dalpdf-open';
 const port = Number(process.env.DALPDF_UI_PORT ?? 9265);
 const base = `http://127.0.0.1:${port}`;
+const axeSource = fs.readFileSync(path.join(root, 'node_modules/axe-core/axe.min.js'), 'utf8');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function ensureResources() {
@@ -39,17 +43,26 @@ async function evaluate(send, expression) {
     return response.result?.result?.value;
 }
 
-const snapshot = `(() => ({
-    dialogOpen: document.getElementById('password-dialog')?.open ?? false,
-    filename: document.getElementById('password-filename')?.textContent ?? '',
-    errorHidden: document.getElementById('password-error')?.hidden ?? true,
-    errorText: document.getElementById('password-error')?.textContent ?? '',
-    docName: document.getElementById('filename')?.textContent ?? '',
-    meta: document.getElementById('filemeta')?.textContent ?? '',
-    workspaceHidden: document.getElementById('workspace')?.hidden ?? true,
-    pages: document.querySelectorAll('.pdf-page').length,
-    toast: document.getElementById('toast')?.textContent ?? '',
-}))()`;
+const snapshot = `(() => {
+    const page0 = document.querySelector('.pdf-page[data-page="0"]');
+    return {
+        dialogOpen: document.getElementById('password-dialog')?.open ?? false,
+        filename: document.getElementById('password-filename')?.textContent ?? '',
+        errorHidden: document.getElementById('password-error')?.hidden ?? true,
+        errorText: document.getElementById('password-error')?.textContent ?? '',
+        docName: document.getElementById('filename')?.textContent ?? '',
+        meta: document.getElementById('filemeta')?.textContent ?? '',
+        workspaceHidden: document.getElementById('workspace')?.hidden ?? true,
+        pages: document.querySelectorAll('.pdf-page').length,
+        items: document.querySelectorAll('.page-item').length,
+        firstLandscape: page0 ? parseFloat(page0.style.width) > parseFloat(page0.style.height) : false,
+        testApi: Boolean(window.__dalpdfTest),
+        compareFile: document.getElementById('compare-file')?.textContent ?? '',
+        compareCards: document.querySelectorAll('#compare-results .ai-card').length,
+        undoDisabled: document.getElementById('undo')?.disabled ?? true,
+        toast: document.getElementById('toast')?.textContent ?? '',
+    };
+})()`;
 
 async function waitFor(send, label, predicate, timeout = 15000) {
     const started = Date.now();
@@ -59,6 +72,26 @@ async function waitFor(send, label, predicate, timeout = 15000) {
         if (Date.now() - started > timeout) throw new Error(`${label} 시간 초과: ${JSON.stringify(state)}`);
         await sleep(200);
     }
+}
+
+async function accessibility(send, label) {
+    await evaluate(send, axeSource);
+    const violations = await evaluate(send, `axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa']}}).then(result => result.violations.map(item => ({id: item.id, impact: item.impact, nodes: item.nodes.length})))`);
+    console.log(`접근성 검사(${label}):`, JSON.stringify(violations));
+    const serious = (violations ?? []).filter(item => item.impact === 'critical' || item.impact === 'serious');
+    if (serious.length) throw new Error(`접근성 serious/critical 위반: ${JSON.stringify(serious)}`);
+}
+
+async function submitPassword(send, value) {
+    await evaluate(send, `(() => { const input = document.getElementById('password-input'); input.value = ${JSON.stringify(value)}; document.getElementById('password-submit').click(); return true; })()`);
+}
+
+async function checkAccessibility(send, label) {
+    await evaluate(send, `(() => { ${axeSource}\n; return true; })()`);
+    const violations = await evaluate(send, `axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa']}}).then(result => result.violations.map(v => ({id: v.id, impact: v.impact, nodes: v.nodes.length})))`);
+    const serious = violations.filter(v => v.impact === 'critical' || v.impact === 'serious');
+    console.log(`접근성(${label}):`, JSON.stringify(violations));
+    if (serious.length) throw new Error(`접근성 위반(${label}): ${JSON.stringify(serious)}`);
 }
 
 function diagnostics() {
@@ -88,7 +121,7 @@ const created = [];
 try {
     if (!fs.existsSync(exe)) throw new Error(`빌드된 앱이 없습니다: ${exe}`);
     created.push(...ensureResources());
-    // wry가 WebView2 환경 옵션을 직접 설정하므로 앱이 명시적으로 읽는 개발용 포트 변수를 넘깁니다.
+    // ui-smoke 빌드에서만 DALPDF_UI_DEBUG_PORT가 WebView2 DevTools 포트와 테스트 API를 엽니다.
     process.env.DALPDF_UI_DEBUG_PORT = String(port);
     console.log(`node ${process.version}, WebView2 debug port ${port}`);
     child = spawn(exe, [pdf], {stdio: ['ignore', 'pipe', 'pipe']});
@@ -130,16 +163,50 @@ try {
         socket.send(JSON.stringify({id, method, params}));
     });
 
+    // 1. 암호 대화상자: 잘못된 암호는 안내 후 재입력, 올바른 암호는 문서를 엽니다.
     const initial = await waitFor(send, '암호 대화상자', state => state.dialogOpen && state.filename === 'encrypted.pdf' && state.errorHidden);
-    console.log('초기 대화상자 확인:', JSON.stringify(initial));
-
-    await evaluate(send, `(() => { const input = document.getElementById('password-input'); input.value = 'wrong-password'; document.getElementById('password-submit').click(); return true; })()`);
+    console.log('초기 대화상자 확인:', JSON.stringify({dialogOpen: initial.dialogOpen, filename: initial.filename}));
+    await accessibility(send, '암호 대화상자');
+    await submitPassword(send, 'wrong-password');
     const wrong = await waitFor(send, '잘못된 암호 안내', state => state.dialogOpen && !state.errorHidden && state.errorText === '암호가 올바르지 않습니다. 다시 입력해 주세요.');
-    console.log('오답 재입력 확인:', JSON.stringify(wrong));
-
-    await evaluate(send, `(() => { const input = document.getElementById('password-input'); input.value = 'dalpdf-open'; document.getElementById('password-submit').click(); return true; })()`);
+    console.log('오답 재입력 확인:', wrong.errorText);
+    await checkAccessibility(send, '암호 대화상자');
+    await submitPassword(send, password);
     const opened = await waitFor(send, '문서 열림', state => !state.dialogOpen && state.docName === 'encrypted.pdf' && state.meta.includes('12페이지') && state.meta.includes('암호 유지') && !state.workspaceHidden && state.pages > 0);
-    console.log('암호 문서 열림 확인:', JSON.stringify(opened));
+    console.log('암호 문서 열림 확인:', JSON.stringify({meta: opened.meta, items: opened.items, testApi: opened.testApi}));
+    await accessibility(send, '문서 열림');
+    await checkAccessibility(send, '문서 화면');
+
+    // 2. 페이지 관리: 회전, 빈 페이지 추가, 삭제 후 실행 취소 버튼 활성화를 확인합니다.
+    await evaluate(send, `(() => { document.querySelector('.page-item[data-page="0"] [data-action="rotate-right"]').click(); return true; })()`);
+    const rotated = await waitFor(send, '페이지 회전', state => state.firstLandscape && state.pages > 0 && !state.undoDisabled);
+    console.log('페이지 회전 확인:', JSON.stringify({firstLandscape: rotated.firstLandscape, undoDisabled: rotated.undoDisabled}));
+
+    await evaluate(send, `(() => { document.getElementById('add-blank-page').click(); return true; })()`);
+    const inserted = await waitFor(send, '빈 페이지 추가', state => state.meta.includes('13페이지') && state.items === 13);
+    console.log('빈 페이지 추가 확인:', JSON.stringify({meta: inserted.meta, items: inserted.items}));
+
+    await evaluate(send, `(() => { document.querySelector('.page-item[data-page="12"] [data-action="delete"]').click(); return true; })()`);
+    const deleted = await waitFor(send, '페이지 삭제', state => state.meta.includes('12페이지') && state.items === 12);
+    console.log('페이지 삭제 확인:', JSON.stringify({meta: deleted.meta, items: deleted.items}));
+
+    // 3. 테스트 API가 노출된 ui-smoke 빌드에서만 병합·문서 비교를 자동 실행합니다.
+    const ready = await waitFor(send, 'ui-smoke 테스트 API', state => state.testApi);
+    if (!ready.testApi) throw new Error('ui-smoke 테스트 API가 노출되지 않았습니다.');
+
+    await evaluate(send, `(() => { void window.__dalpdfTest.mergePDFs([${JSON.stringify(otherPdf)}]); return true; })()`);
+    const mergeDialog = await waitFor(send, '병합 암호 대화상자', state => state.dialogOpen && state.filename === 'encrypted.pdf');
+    console.log('병합 암호 대화상자 확인:', mergeDialog.filename);
+    await submitPassword(send, password);
+    const merged = await waitFor(send, 'PDF 병합', state => !state.dialogOpen && state.meta.includes('24페이지') && state.items === 24 && state.meta.includes('암호 유지'), 30000);
+    console.log('PDF 병합 확인:', JSON.stringify({meta: merged.meta, items: merged.items}));
+
+    await evaluate(send, `(() => { void window.__dalpdfTest.compareWith(${JSON.stringify(otherPdf)}); return true; })()`);
+    const compareDialog = await waitFor(send, '비교 암호 대화상자', state => state.dialogOpen && state.filename === 'encrypted.pdf');
+    console.log('비교 암호 대화상자 확인:', compareDialog.filename);
+    await submitPassword(send, password);
+    const compared = await waitFor(send, '문서 비교', state => !state.dialogOpen && state.compareFile === '이전: encrypted.pdf → 새 버전: encrypted.pdf' && state.compareCards > 0, 60000);
+    console.log('문서 비교 확인:', JSON.stringify({compareFile: compared.compareFile, compareCards: compared.compareCards}));
     console.log('DalPDF Windows UI smoke passed');
 } catch (error) {
     console.error(error.stack ?? String(error));

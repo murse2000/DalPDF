@@ -134,9 +134,10 @@ export function createAssistant(host:Host){
   const answer=checkedAnswer(await ai('explain',{sources},job),sources);
   $('explain-results').replaceChildren(answerCard(answer,sources,'선택 내용 설명'));status('설명 완료 · 원문과 함께 확인하세요.');
  });}
- async function compare(){
+ async function compare(target?:string){
   if(running||host.occupied())return;
-  const identity=host.document(),path=await open({filters:[{name:'PDF',extensions:['pdf']}],multiple:false});
+  const identity=host.document();
+  const path=typeof target==='string'?target:await open({filters:[{name:'PDF',extensions:['pdf']}],multiple:false});
   if(typeof path!=='string'||host.document()!==identity)return;
   await run(async job=>{
    const before=await allPages(job);
@@ -231,7 +232,7 @@ export function createAssistant(host:Host){
  for(const id of ['term-source','term-target','term-before','term-language'])$(id).addEventListener('input',clearPreview);
  try{terms=validTerms(JSON.parse(localStorage.getItem('dalpdf.glossary.v1')??'[]'));}catch(e){host.toast(errorMessage(e));}renderTerms();
  return {
-  show,explain:async()=>{await show('explain');await explain();},
+  show,compareWith:(path:string)=>compare(path),explain:async()=>{await show('explain');await explain();},
   get running(){return running||exporting;},
   glossary:(language:string)=>terms.filter(t=>t.language===language).map(({source,target})=>({source,target})),
   close:()=>{panel.hidden=true;},

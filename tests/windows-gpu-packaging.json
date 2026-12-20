@@ -1,46 +1,46 @@
 {
-  "release": "b10813",
-  "archive_sha256": "c0fc5ade21e745d61182c4b6e7cc64ce94d417bb5588a6325de5831b7307f429",
+  "release": "b13526",
+  "archive_sha256": "c33bd0cfc352f926aed876feee6648c48e95ca96c06e4bf4a2d8024ff1ceeb61",
   "files": [
     {
       "file": "llama-server.exe",
-      "bytes": 9216,
-      "sha256": "bf16259ba42fab125509406e3e196a4b554408cccabc9afdfb2bdf66750451aa"
+      "bytes": 10240,
+      "sha256": "7c409df2a586453de1c2692f61b0dcfa5dc5b79cfd8afae7624285822315e23d"
     },
     {
       "file": "llama-server-impl.dll",
-      "bytes": 8896000,
-      "sha256": "50f8b73690637ebc79e1c37e2e6604e32c71c523af590bbcbcb3de3442380286"
+      "bytes": 10654208,
+      "sha256": "e4bd33a0fa7b6e81ff3ac0a75dcac2aad10cf5df341df10d0456dbc8bf2a427a"
     },
     {
       "file": "ggml-vulkan.dll",
-      "bytes": 55572992,
-      "sha256": "0950f3ea9b427d249aa6b3df0f8f3f3497bc7a7fa564a8d02e173f5bd2ed5a4d"
+      "bytes": 8460288,
+      "sha256": "c4cca976a0170ade019d8b14e7247ea31b2052890b46d1f47a56787a53300a14"
     },
     {
       "file": "ggml-base.dll",
-      "bytes": 796160,
-      "sha256": "92d1011e9c2c1444b777e90fdaa863b1721705be2e49dbc996a597043e21f6a3"
+      "bytes": 889856,
+      "sha256": "76284c800ba90a423230704c6a324c0689b26796af1f9af12a0bcec0072ea9eb"
     },
     {
       "file": "ggml.dll",
-      "bytes": 79872,
-      "sha256": "875ea3f243f5f37ee6071c39f169f76b99fa1566f32931754f332d58ab5565d7"
+      "bytes": 78848,
+      "sha256": "c78a6713be12f87b2a4d80daa60f45c784f8faa095fcde88cf1bcc4bb88d7ea1"
     },
     {
       "file": "llama.dll",
-      "bytes": 3143168,
-      "sha256": "f73da20e6ff67b9b3085103d84ce59ca3410c708db51e21279b9d2e72eb31a10"
+      "bytes": 4687872,
+      "sha256": "3e372d0aafea8fb5d81c7721ff62cae4439e140bb7bd117445d89ef825931ecf"
     },
     {
       "file": "llama-common.dll",
-      "bytes": 7798272,
-      "sha256": "173f6d1fc5a94dca673aed73d62b547a2bf054b1c058d993f98f989d01eafe07"
+      "bytes": 8945152,
+      "sha256": "241ef811428e00f52b89b25d880d82be14bade1246ea97b13c26ee021f1a1a63"
     },
     {
       "file": "libomp.dll",
-      "bytes": 768000,
-      "sha256": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c"
+      "bytes": 856064,
+      "sha256": "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
     },
     {
       "file": "LICENSE-LLVM-OpenMP",
@@ -51,6 +51,7 @@
   "vulkan_imports": [
     "ggml-base.dll",
     "vulkan-1.dll",
+    "KERNEL32.dll",
     "MSVCP140.dll",
     "VCRUNTIME140.dll",
     "VCRUNTIME140_1.dll",
@@ -61,7 +62,7 @@
     "api-ms-win-crt-environment-l1-1-0.dll",
     "api-ms-win-crt-math-l1-1-0.dll",
     "api-ms-win-crt-string-l1-1-0.dll",
-    "KERNEL32.dll"
+    "api-ms-win-crt-locale-l1-1-0.dll"
   ],
   "windows_gpu_runtime_verified": false
 }

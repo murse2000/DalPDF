@@ -6,6 +6,7 @@ DalZip의 곰·초승달 브랜드와 남색 유리 질감을 적용한 Windows/
 
 - 파일 선택, 드래그 앤드 드롭, OS의 PDF 파일 연결로 열기
 - 암호로 보호된 PDF 열기·병합·문서 비교: 파일마다 암호를 입력받고, 틀리면 다시 입력받습니다. 저장한 PDF는 원래 암호를 유지하며 번역·추출 PDF는 새 평문 문서로 만듭니다.
+- 페이지 관리: 썸네일에서 페이지 회전(왼쪽·오른쪽), 드래그 또는 위·아래 버튼으로 순서 이동, 삭제, 빈 페이지 추가. 실행 취소·다시 실행과 연동
 - 상단 버튼으로 왼쪽 사이드바 숨기기·펼치기. 전환할 때 읽던 위치 유지
 - 연속 스크롤, 확대·축소, 너비 맞춤, 페이지 이동, 문서 텍스트 검색
 - 화면 주변 페이지만 렌더링하고, 이미지 캐시는 최대 8개 및 약 64MiB의 문자열 용량으로 제한
@@ -27,21 +28,22 @@ DalZip의 곰·초승달 브랜드와 남색 유리 질감을 적용한 Windows/
 - 스캔 이미지 안의 글자는 텍스트 개체가 아니므로 직접 텍스트 수정 대상이 아닙니다. OCR은 구현하지 않았습니다.
 - TTF 대체 시 텍스트의 변환, 채움색, 렌더링 모드와 페이지 개체 순서를 유지합니다. 클리핑된 텍스트의 글꼴 교체는 지원하지 않습니다.
 - 디지털 서명 유지, 양식 편집은 현재 제공하지 않습니다.
+- 페이지 순서 이동·삭제·빈 페이지 추가는 새 PDF에 페이지를 복사해 재구성합니다. 문서 수준 책갈피·서명·양식 구조 등은 유지되지 않을 수 있습니다.
 - 저장은 전체 PDF를 다시 기록합니다. 큰 문서의 편집 이력 생성 및 저장에는 디스크 공간과 시간이 필요합니다.
 - UI는 Liquid Glass에서 영감을 받은 공통 웹 UI입니다. Apple의 네이티브 Liquid Glass API를 사용하는 SwiftUI 앱은 아닙니다.
 
 ## 실행 파일
 
 - `artifacts/DalPDF.app`: macOS Apple Silicon 실행 앱
-- `artifacts/DalPDF-0.1.5-arm64.dmg`: macOS 설치 이미지
-- `artifacts/DalPDF-0.1.5-x64-setup.exe`: Windows x64 설치 파일
+- `artifacts/DalPDF-0.1.6-arm64.dmg`: macOS 설치 이미지
+- `artifacts/DalPDF-0.1.6-x64-setup.exe`: Windows x64 설치 파일
 - `artifacts/SHA256SUMS`: 설치 파일 해시
 
 자동 업데이트는 사용자가 설치를 선택한 뒤 모델의 SHA256을 확인합니다. 릴리즈의 모델과 같으면 모델을 사용자 데이터 폴더에 보존하고 모델이 빠진 경량 업데이트를 받습니다. 모델이 달라지거나 보존·검증에 실패하면 전체 설치 파일을 받습니다. 최초 설치 파일에는 모델이 포함되며, `-light` 파일은 앱 내부 업데이트 전용입니다. 이 기능이 없는 0.1.2 이하에서 새 버전으로 처음 이동할 때에는 전체 업데이트가 한 번 필요합니다. 경량 파일도 전체 파일과 같은 공개키로 서명을 검증합니다.
 
 모델 캐시는 `app_local_data_dir/models/<SHA256>.gguf`에 저장되며 문서 내용은 전송하지 않습니다. 모델 변경 시 `src-tauri/model.sha256`과 다운로드 원본 URL을 함께 갱신해야 합니다. 앱, 릴리즈 피드와 Windows 경량 설치 훅은 같은 해시 파일을 읽습니다.
 
-Windows 버전은 GitHub Actions의 Windows runner에서 빌드하며, CI에서 빌드된 앱의 WebView2 암호 대화상자·오답 안내·문서 열림 흐름을 자동 검증합니다. 실제 Windows 기기에서 로컬 빌드 앱으로도 같은 흐름을 확인했으며, 설치 파일 설치·전체 편집·인쇄는 아직 실기기에서 검증하지 못했습니다. 배포용 Apple 공증 및 Windows 코드 서명은 적용하지 않았습니다.
+Windows 버전은 GitHub Actions의 Windows runner에서 빌드하며, CI에서 빌드된 앱의 WebView2 UI 흐름(암호 대화상자·오답 안내·문서 열림, 페이지 관리, 암호 PDF 병합·비교, WCAG 2 A/AA axe-core 접근성)과 NSIS 전체·경량 설치 파일 내용(모델 SHA256·Vulkan 엔진 SHA256·엔진 라이선스·경량 모델 제외)을 자동 검증합니다. 실제 Windows 기기에서 로컬 빌드 앱으로 같은 흐름을 확인했으며, 설치 파일 설치·전체 편집·인쇄는 아직 실기기에서 검증하지 못했습니다. 배포용 Apple 공증 및 Windows 코드 서명은 적용하지 않았습니다.
 
 ## 개발 및 검증
 
@@ -67,7 +69,9 @@ npm run app:build -- --bundles nsis --config src-tauri/tauri.windows.conf.json
 npm run test:ui
 ```
 
-`npm run test:ui`는 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 `tests/encrypted.pdf`의 암호 대화상자·오답 재입력·12페이지 문서 열림을 자동 검증합니다. 앱은 `DALPDF_UI_DEBUG_PORT` 환경변수가 숫자로 지정된 경우에만 WebView2 DevTools 포트를 열며 일반 실행에서는 비활성화됩니다. GitHub Actions의 Windows job에서도 빌드 후 실행합니다.
+`npm run test:ui`는 테스트 전용 `ui-smoke` Cargo feature로 앱을 빌드한 뒤 WebView2 원격 디버깅으로 실행해 암호 대화상자·오답 재입력·문서 열림, 페이지 회전·빈 페이지 추가·삭제, 암호 PDF 병합·문서 비교, WCAG 2 A/AA axe-core 접근성 검사를 자동 검증합니다. `DALPDF_UI_DEBUG_PORT`와 테스트 API는 `ui-smoke` 빌드에서만 동작하며 일반 릴리즈 빌드에는 포함되지 않습니다. GitHub Actions의 Windows job에서도 빌드 후 실행합니다.
+
+`scripts/check-windows-installers.ps1`은 `artifacts`의 전체·경량 NSIS 설치 파일을 7-Zip으로 열어 모델 GGUF·Vulkan 엔진 DLL·엔진 라이선스 해시와 경량 설치 파일의 모델 제외를 검증합니다. GitHub Actions Windows job에서 패키징 뒤 자동 실행합니다.
 
 macOS에서 Windows 교차 빌드 시 `cargo-xwin`, Windows x64 Rust 타깃, Homebrew LLVM/LLD/NSIS가 필요합니다.
 
@@ -86,7 +90,7 @@ cargo test --release --manifest-path src-tauri/Cargo.toml large_document_measure
 
 ## PDF 엔진 및 라이선스
 
-PDFium chromium/8044를 사용하고 `pdfium-render` 0.9.4를 고정했습니다. PDFium 바이너리와 그 배포본의 라이선스·제3자 고지를 앱 리소스에 함께 포함합니다.
+PDFium chromium/8044를 사용하고 `pdfium-render` 0.9.4를 기반으로 합니다. `pdfium-render` 0.9.4가 지원하지 않는 AES-256(revision 5·6) 보안 핸들러 권한을 처리하도록 `vendor/pdfium-render`에 로컬 패치를 두고 `[patch.crates-io]`로 사용합니다. PDFium 바이너리와 그 배포본의 라이선스·제3자 고지를 앱 리소스에 함께 포함합니다.
 
 - PDFium: https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE
 - PDFium API: https://pdfium.googlesource.com/pdfium/+/main/public/fpdf_edit.h
@@ -99,7 +103,7 @@ PDFium chromium/8044를 사용하고 `pdfium-render` 0.9.4를 고정했습니다
 
 상단 **번역**을 누르면 오른쪽 번역 패널이 열립니다. PDF 위에서 드래그하거나 선택 단위를 **문장 / 문단**으로 바꾸고 글자를 누른 뒤 **선택 내용 번역**을 누르세요. **현재 페이지 번역**은 화면의 현재 페이지 전체 텍스트를 번역합니다. 기본 언어는 한국어이며 영어·일본어·중국어도 선택할 수 있습니다. 번역이 끝나면 PDF의 원문 위치에 번역문이 표시됩니다. 상단 **원문 보기 / 번역문 보기**로 즉시 전환할 수 있고 오른쪽 패널에서 전체 번역문을 복사할 수 있습니다. 번역하지 않은 페이지는 원문을 표시합니다. 이 전환은 보기 기능이며 원본 PDF와 저장 내용은 바뀌지 않습니다.
 
-설치 파일에 llama.cpp b10813와 Qwen3-4B-Instruct-2507 Q3_K_S 모델(1,886,997,600바이트)을 함께 포함합니다. 별도 번역 프로그램, API 키, 계정, 최초 모델 다운로드가 필요하지 않습니다. 번역할 때 DalPDF 내부 리소스의 엔진을 자식 프로세스로 실행합니다. 통신은 임의 포트의 127.0.0.1에만 바인딩하고 실행마다 생성한 인증 키를 사용합니다. HTTP 프록시와 리다이렉트를 사용하지 않으며 엔진도 `--offline`으로 실행합니다. 외부 번역 API에 연결하거나 문서를 전송하지 않습니다. 번역 취소·앱 종료 시 엔진을 종료합니다. PDF 렌더링과 번역은 별도 작업기로 동작합니다.
+설치 파일에 llama.cpp b13526와 Qwen3-4B-Instruct-2507 Q3_K_S 모델(1,886,997,600바이트)을 함께 포함합니다. 별도 번역 프로그램, API 키, 계정, 최초 모델 다운로드가 필요하지 않습니다. 번역할 때 DalPDF 내부 리소스의 엔진을 자식 프로세스로 실행합니다. 통신은 임의 포트의 127.0.0.1에만 바인딩하고 실행마다 생성한 인증 키를 사용합니다. HTTP 프록시와 리다이렉트를 사용하지 않으며 엔진도 `--offline`으로 실행합니다. 외부 번역 API에 연결하거나 문서를 전송하지 않습니다. 번역 취소·앱 종료 시 엔진을 종료합니다. PDF 렌더링과 번역은 별도 작업기로 동작합니다.
 
 모델 때문에 설치 용량이 약 2GB 증가하고 번역 중 추가 메모리가 필요합니다. macOS 13.3 이상 Apple Silicon은 Metal, Windows x64는 기본으로 동봉 CPU 엔진을 사용합니다. Windows는 번역 패널의 **AI 가속 → 번역 처리 장치 → GPU · 빠른 번역**에서 내장 Vulkan 엔진을 선택할 수 있습니다. Vulkan 호환 NVIDIA·AMD·Intel GPU와 최신 그래픽 드라이버, 모델과 문맥을 담을 충분한 그래픽 메모리가 필요합니다. 별도 번역 엔진이나 모델을 설치하지 않습니다. 여러 GPU가 있으면 현재 여유 메모리가 가장 큰 장치를 사용하며, 준비가 끝나면 장치 이름을 표시합니다. 전체 모델 레이어를 GPU에 배치하므로 메모리가 부족하면 CPU로 변경해야 합니다. 설정은 재실행 후에도 유지되고 문서 도우미에도 적용됩니다. AI 작업 중에는 변경할 수 없습니다. 번역 속도는 기기에 따라 다르며 Windows GPU 실기기 성능은 아직 측정하지 않았습니다. 문단 경계는 빈 줄과 줄 간격으로 추정하며 다단 편집·복잡한 PDF의 추출 순서는 시각적 읽기 순서와 다를 수 있습니다. 한 페이지 안에서 선택할 수 있습니다. 스캔 이미지 OCR은 제공하지 않습니다. 자동 번역에는 오역이 있을 수 있으므로 원문 대조가 필요합니다.
 

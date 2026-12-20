@@ -31,6 +31,14 @@ struct PendingFile(Mutex<Option<String>>);
 fn pending_file(state: tauri::State<'_, PendingFile>) -> Option<String> {
     state.0.lock().ok()?.take()
 }
+// UI 자동화 테스트 빌드(ui-smoke)에서만 테스트 API를 허용합니다.
+#[tauri::command]
+fn ui_test_enabled() -> bool {
+    #[cfg(feature = "ui-smoke")]
+    { std::env::var("DALPDF_UI_DEBUG_PORT").is_ok() }
+    #[cfg(not(feature = "ui-smoke"))]
+    { false }
+}
 #[tauri::command]
 async fn pdf(app:tauri::AppHandle, request: engine::Request, state: tauri::State<'_, Worker>) -> Reply {
     let _guard=updater::begin_work(&app)?;
@@ -115,7 +123,7 @@ fn main() {
             .inner_size(1320., 900.)
             .min_inner_size(960., 650.)
             .background_color(tauri::window::Color(11, 16, 32, 255));
-            #[cfg(target_os = "windows")]
+            #[cfg(all(target_os = "windows", feature = "ui-smoke"))]
             let window = if let Some(port) = std::env::var("DALPDF_UI_DEBUG_PORT").ok().and_then(|value| value.parse::<u16>().ok()) {
                 window.additional_browser_args(&format!("--remote-debugging-port={port}"))
             } else {
@@ -129,6 +137,7 @@ fn main() {
             export_overview,
             printing::print_document,
             pending_file,
+            ui_test_enabled,
             updater::check_update,
             updater::install_update,
             default_app::is_default_pdf_app,
