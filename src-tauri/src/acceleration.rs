@@ -1,4 +1,18 @@
-use std::{path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{path::Path, process::{Command, Stdio}, sync::LazyLock, time::{Duration, Instant}};
+
+const TRANSLATION_LOCK: &str = include_str!("../translation.lock.json");
+
+#[derive(serde::Deserialize)]
+struct TranslationLock {
+    release: String,
+}
+
+// 엔진 릴리즈는 translation.lock.json 한 곳에서만 관리합니다.
+static RELEASE: LazyLock<String> = LazyLock::new(|| {
+    serde_json::from_str::<TranslationLock>(TRANSLATION_LOCK)
+        .expect("translation.lock.json을 해석하지 못했습니다.")
+        .release
+});
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -49,10 +63,10 @@ pub fn detect(base: &Path) -> Result<Device, String> {
         .ok_or_else(|| "호환 GPU를 찾지 못했습니다. 최신 Vulkan 지원 그래픽 드라이버를 설치하거나 CPU를 선택해 주세요.".into())
 }
 
-pub fn engine(windows: bool, gpu: bool) -> &'static str {
-    if !windows { "translation/mac/llama-b10813/llama-server" }
-    else if gpu { "translation/windows-vulkan/llama-server.exe" }
-    else { "translation/windows/llama-server.exe" }
+pub fn engine(windows: bool, gpu: bool) -> String {
+    if !windows { format!("translation/mac/llama-{}/llama-server", *RELEASE) }
+    else if gpu { "translation/windows-vulkan/llama-server.exe".into() }
+    else { "translation/windows/llama-server.exe".into() }
 }
 
 pub fn args(windows: bool, device: Option<&Device>) -> Vec<String> {
@@ -78,6 +92,6 @@ mod tests {
         assert!(args(false, None).is_empty());
         assert!(engine(true, true).contains("windows-vulkan"));
         assert!(engine(true, false).contains("windows/"));
-        assert!(engine(false, false).contains("mac/"));
+        assert!(engine(false, false).contains(&format!("translation/mac/llama-{}/llama-server", *RELEASE)));
     }
 }
