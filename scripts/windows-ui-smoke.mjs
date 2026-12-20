@@ -1,4 +1,4 @@
-// 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 암호 PDF·페이지 관리·병합·비교 흐름을 검증합니다.
+// 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 암호 PDF·페이지 관리·병합·비교·접근성 흐름을 검증합니다.
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawn} from 'node:child_process';
@@ -74,23 +74,16 @@ async function waitFor(send, label, predicate, timeout = 15000) {
     }
 }
 
-async function accessibility(send, label) {
-    await evaluate(send, axeSource);
-    const violations = await evaluate(send, `axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa']}}).then(result => result.violations.map(item => ({id: item.id, impact: item.impact, nodes: item.nodes.length})))`);
-    console.log(`접근성 검사(${label}):`, JSON.stringify(violations));
-    const serious = (violations ?? []).filter(item => item.impact === 'critical' || item.impact === 'serious');
-    if (serious.length) throw new Error(`접근성 serious/critical 위반: ${JSON.stringify(serious)}`);
-}
-
 async function submitPassword(send, value) {
     await evaluate(send, `(() => { const input = document.getElementById('password-input'); input.value = ${JSON.stringify(value)}; document.getElementById('password-submit').click(); return true; })()`);
 }
 
 async function checkAccessibility(send, label) {
+    // axe-core를 여러 번 평가하므로 전역 선언 충돌을 막기 위해 함수 범위에서 실행합니다.
     await evaluate(send, `(() => { ${axeSource}\n; return true; })()`);
     const violations = await evaluate(send, `axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa']}}).then(result => result.violations.map(v => ({id: v.id, impact: v.impact, nodes: v.nodes.length})))`);
-    const serious = violations.filter(v => v.impact === 'critical' || v.impact === 'serious');
-    console.log(`접근성(${label}):`, JSON.stringify(violations));
+    console.log(`접근성 검사(${label}):`, JSON.stringify(violations));
+    const serious = (violations ?? []).filter(v => v.impact === 'critical' || v.impact === 'serious');
     if (serious.length) throw new Error(`접근성 위반(${label}): ${JSON.stringify(serious)}`);
 }
 
@@ -166,15 +159,14 @@ try {
     // 1. 암호 대화상자: 잘못된 암호는 안내 후 재입력, 올바른 암호는 문서를 엽니다.
     const initial = await waitFor(send, '암호 대화상자', state => state.dialogOpen && state.filename === 'encrypted.pdf' && state.errorHidden);
     console.log('초기 대화상자 확인:', JSON.stringify({dialogOpen: initial.dialogOpen, filename: initial.filename}));
-    await accessibility(send, '암호 대화상자');
+    await checkAccessibility(send, '암호 대화상자');
     await submitPassword(send, 'wrong-password');
     const wrong = await waitFor(send, '잘못된 암호 안내', state => state.dialogOpen && !state.errorHidden && state.errorText === '암호가 올바르지 않습니다. 다시 입력해 주세요.');
     console.log('오답 재입력 확인:', wrong.errorText);
-    await checkAccessibility(send, '암호 대화상자');
+    await checkAccessibility(send, '오답 안내');
     await submitPassword(send, password);
     const opened = await waitFor(send, '문서 열림', state => !state.dialogOpen && state.docName === 'encrypted.pdf' && state.meta.includes('12페이지') && state.meta.includes('암호 유지') && !state.workspaceHidden && state.pages > 0);
     console.log('암호 문서 열림 확인:', JSON.stringify({meta: opened.meta, items: opened.items, testApi: opened.testApi}));
-    await accessibility(send, '문서 열림');
     await checkAccessibility(send, '문서 화면');
 
     // 2. 페이지 관리: 회전, 빈 페이지 추가, 삭제 후 실행 취소 버튼 활성화를 확인합니다.
