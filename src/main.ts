@@ -19,9 +19,11 @@ import { layoutTranslation, type TranslationLine } from './translation-layout';
 import { textOf, translationText, unitRange, paragraphRanges, rangeBox, type TextChar, type PageText } from './text-selection';
 import { errorMessage, toError } from './errors';
 import { askPassword } from './password-dialog';
+import { RecoveryManager } from './recovery';
 
 type PageSize = { width: number; height: number };
-type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean; encrypted: boolean };
+type DocStructure = { bookmarks: number; forms: boolean; signatures: number };
+type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean; encrypted: boolean; structure?: DocStructure };
 type UiTestApi = { mergePDFs: (paths: string[]) => Promise<void>; compareWith: (path: string) => Promise<void> };
 declare global { interface Window { __dalpdfTest?: UiTestApi } }
 type Obj = { display: [number,number,number,number]; index: number; kind: string; text: string | null; font: string | null; x: number; y: number; width: number; height: number; pixels: [number, number] | null };
@@ -80,10 +82,11 @@ const api = async <T>(request: Record<string, unknown>): Promise<T> => {
  try { return await invoke<T>('pdf', { request }); }
  catch (error) { throw toError(error); }
 };
+const recovery = new RecoveryManager(api);
 const thumbnails=new Thumbnails($('page-list'),page=>api<string>({op:'render',page,width:120}),go,()=>!drawing&&!scheduled&&!busy&&!$('app').classList.contains('sidebar-collapsed'),{
  rotate:(page,clockwise)=>mutate({op:'rotate_page',page,clockwise}),
- move:(from,to)=>mutate({op:'move_page',from,to}),
- remove:page=>mutate({op:'delete_page',page}),
+ move:async(from,to)=>{if(await confirmPageRebuild('이동'))await mutate({op:'move_page',from,to});},
+ remove:async page=>{if(await confirmPageRebuild('삭제'))await mutate({op:'delete_page',page});},
 });
 const annotations=annotationTools({
  api,identity:()=>doc,editable:()=>Boolean(doc?.editable),occupied:()=>busy||translating||assistant.running,
@@ -137,9 +140,29 @@ async function task<T>(label: string, work: () => Promise<T>): Promise<T | undef
  try { return await work(); } catch (e) { toast(errorMessage(e)); return undefined; }
  finally { busy = false; $('busy').hidden = true; thumbnails.schedule(); }
 }
-async function discard() { return !dirty || await ask('저장하지 않은 변경 사항이 있습니다. 변경 사항을 버리고 다른 문서를 열까요?', { title:'DalPDF', kind:'warning' }); }
+async function discard() {
+ if (!dirty) return true;
+ if (!await ask('저장하지 않은 변경 사항이 있습니다. 변경 사항을 버리고 다른 문서를 열까요?', { title:'DalPDF', kind:'warning' })) return false;
+ await recovery.clear();
+ return true;
+}
+function structureLabels(structure = doc?.structure): string[] {
+ const labels: string[] = [];
+ if (!structure) return labels;
+ if (structure.signatures > 0) labels.push(`디지털 서명 ${structure.signatures}개`);
+ if (structure.forms) labels.push('양식');
+ if (structure.bookmarks > 0) labels.push(`책갈피 ${structure.bookmarks}개`);
+ return labels;
+}
+// 페이지 재구성은 새 PDF에 페이지를 복사하므로 문서 수준 구조가 유지되지 않을 수 있어 먼저 확인합니다.
+async function confirmPageRebuild(action: string): Promise<boolean> {
+ const labels = structureLabels();
+ if (!labels.length) return true;
+ return await ask(`이 문서에는 문서 구조(${labels.join(', ')})가 있습니다. 페이지를 ${action}하면 새 PDF로 재구성되어 디지털 서명·양식·책갈피 등이 유지되지 않을 수 있습니다. 계속할까요?`, { title:'DalPDF', kind:'warning' });
+}
 let opening=false;
 async function showOpenedDocument(result:Doc){
+ recovery.cancel();
  resetTranslation(); annotations.resetDocument(); editHistory.reset(); doc = result; current = 0; dirty = false; editing = false; selected = null; objectPage = -1; objectRotation = 'None'; cache.clear();
  $('welcome').hidden = true; $('workspace').hidden = false; $('toolbar').hidden = false; $('inspector').hidden = true;
  $('viewport').scrollTop = 0; update(); layout(); await draw();
@@ -169,7 +192,8 @@ async function pickPDF(path?: string) {
 function update() {
  if (!doc) return;
  $('filename').textContent = doc.path.split(/[\\/]/).pop()! + (dirty ? ' •' : '');
- $('filemeta').textContent = `${doc.pages.length.toLocaleString()}페이지 · ${doc.editable ? '원본 개체 편집 가능' : '읽기 전용'}${doc.encrypted ? ' · 암호 유지' : ''}`;
+ const structure = structureLabels();
+ $('filemeta').textContent = `${doc.pages.length.toLocaleString()}페이지 · ${doc.editable ? '원본 개체 편집 가능' : '읽기 전용'}${doc.encrypted ? ' · 암호 유지' : ''}${structure.length ? ` · ${structure.join(' · ')}` : ''}`;
  getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${doc.path.split(/[\\/]/).pop()} — DalPDF`).catch(()=>{});
  for (const id of ['save','print','split','merge','jump']) ($<HTMLButtonElement>(id)).disabled = false;
  $<HTMLButtonElement>('add-blank-page').disabled = !doc.editable;
@@ -305,6 +329,7 @@ function select(o:Obj,refreshOverlay=true){
 }
 async function applyEditedDocument(updated:Doc,op:string){
  if(!editHistory.commit(op))resetTranslation();doc=updated;dirty=true;cache.clear();
+ recovery.schedule();
  current=Math.max(0,Math.min(current,doc.pages.length-1));
  update();const scroll=$('viewport').scrollTop;layout();$('viewport').scrollTop=scroll;await draw();if(editing)await loadObjects();
 }
@@ -338,7 +363,7 @@ async function mergePDFs(paths:string[]){
 }
 async function chooseImage(index?:number){const path=await open({filters:[{name:'이미지',extensions:['png','jpg','jpeg','webp']}],multiple:false});if(typeof path==='string')await mutate({op:'image',page:current,index:index??null,path});}
 async function mode(value:boolean){annotations.reset();if(value){assistant.close();closeTranslation();translatedView=false;viewControls();}editing=value;selected=null;$('inspector').hidden=!value;update();layout();go(current);if(value)await loadObjects();}
-async function savePDF(){if(!doc)return;const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-편집.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});if(path)await task('PDF를 저장하고 확인하는 중…',async()=>{const saved=await api<Doc>({op:'save',path});doc=saved;dirty=false;update();layout();await draw();toast(saved.encrypted?'PDF를 저장했습니다. 원래 암호가 유지됩니다.':'PDF를 저장했습니다.');});}
+async function savePDF(){if(!doc)return;const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-편집.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});if(path)await task('PDF를 저장하고 확인하는 중…',async()=>{const saved=await api<Doc>({op:'save',path});doc=saved;dirty=false;await recovery.clear();update();layout();await draw();toast(saved.encrypted?'PDF를 저장했습니다. 원래 암호가 유지됩니다.':'PDF를 저장했습니다.');});}
 $('sidebar-toggle').onclick=()=>{
  const hidden=$('app').classList.toggle('sidebar-collapsed');
  const button=$('sidebar-toggle');
@@ -360,7 +385,7 @@ $('add-image').onclick=()=>chooseImage();
 $('split').onclick=()=>{$<HTMLInputElement>('range').value=String(current+1);$<HTMLDialogElement>('split-dialog').showModal();};
 $('extract').onclick=async()=>{if(!doc)return;const pages=$<HTMLInputElement>('range').value;const path=await save({defaultPath:'추출.pdf',filters:[{name:'PDF',extensions:['pdf']}]});if(path){$<HTMLDialogElement>('split-dialog').close();await task('페이지를 추출하는 중…',async()=>{await api({op:'extract',pages,path});toast('선택한 페이지를 새 PDF로 저장했습니다.');});}};
 $('merge').onclick=async()=>{const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});if(Array.isArray(paths)&&paths.length)await mergePDFs(paths);};
-$('add-blank-page').onclick=()=>{if(doc?.editable)void mutate({op:'insert_blank_page',index:current+1});};
+$('add-blank-page').onclick=async()=>{if(doc?.editable&&await confirmPageRebuild('추가'))void mutate({op:'insert_blank_page',index:current+1});};
 $('jump-form').onsubmit=e=>{e.preventDefault();const value=Number($<HTMLInputElement>('jump').value);if(Number.isInteger(value)&&value>0){go(value-1);$<HTMLInputElement>('jump').value=String(current+1);}};
 $('previous-page').onclick=()=>go(current-1);$('next-page').onclick=()=>go(current+1);
 $('search-form').onsubmit=async e=>{e.preventDefault();await task('문서에서 찾는 중…',async()=>{const result=await api<{page:number}|null>({op:'search',query:$<HTMLInputElement>('search').value,start:current+1});if(result)go(result.page);else toast('검색 결과가 없습니다.');});};
@@ -396,11 +421,32 @@ new ResizeObserver(()=>{
 }).observe($('viewport'));
 window.addEventListener('keydown',e=>{if(isPrintShortcut(e)){e.preventDefault();void printDocument();return;}if(busy){if(e.metaKey||e.ctrlKey)e.preventDefault();return;}if(e.metaKey||e.ctrlKey){if(e.key==='o'){e.preventDefault();void pickPDF();}if(e.key==='s'){e.preventDefault();void savePDF();}if(e.key==='f'&&doc){e.preventDefault();$('search').focus();}if(e.key==='z'&&doc&&!(e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)){e.preventDefault();void mutate({op:e.shiftKey?'redo':'undo'});}}});
 getCurrentWindow().onDragDropEvent(e=>{if(e.payload.type==='over'||e.payload.type==='enter')$('drop').hidden=false;else $('drop').hidden=true;if(e.payload.type==='drop'){const path=e.payload.paths.find(p=>p.toLowerCase().endsWith('.pdf'));if(path)void pickPDF(path);}});
-getCurrentWindow().onCloseRequested(async e=>{if(busy){e.preventDefault();return;}if(dirty){e.preventDefault();if(await ask('저장하지 않은 변경 사항을 버리고 종료할까요?',{title:'DalPDF',kind:'warning'}))await getCurrentWindow().destroy();}});
+getCurrentWindow().onCloseRequested(async e=>{if(busy){e.preventDefault();return;}if(dirty){e.preventDefault();if(await ask('저장하지 않은 변경 사항을 버리고 종료할까요?',{title:'DalPDF',kind:'warning'})){await recovery.clear();await getCurrentWindow().destroy();}}});
 window.addEventListener('unhandledrejection',e=>{e.preventDefault();void message(errorMessage(e.reason),{title:'DalPDF',kind:'error'});});
 
 async function openPending(){const path=await invoke<string|null>('pending_file');if(path)await pickPDF(path);}
-void listen('open-document',()=>{void openPending();}).then(openPending);
+async function restoreRecovery(){
+ if(!recovery.available)return false;
+ const info=await recovery.status();if(!info)return false;
+ const name=info.original_path.split(/[\\/]/).pop()||info.original_path;
+ const saved=new Date(info.saved_at*1000).toLocaleString('ko-KR');
+ if(!await ask(`저장하지 않은 편집본이 있습니다.\n${name} (${info.pages}페이지, ${saved})\n복구할까요?`,{title:'DalPDF 복구',kind:'warning'})){await recovery.clear();return false;}
+ let password:string|undefined;
+ for(;;){
+  busy=true;$('busy').hidden=false;$('busy-label').textContent='편집본을 복구하는 중…';
+  let result:Doc|undefined,failure:unknown;
+  try{result=await recovery.open(password) as Doc;}catch(error){failure=error;}finally{busy=false;$('busy').hidden=true;}
+  if(result){await showOpenedDocument(result);dirty=true;update();$('status').textContent='복구한 편집본입니다. 저장하지 않은 변경 사항이 있습니다.';toast('저장하지 않은 편집본을 복구했습니다. 저장해 주세요.');return true;}
+  const error=toError(failure);
+  if(error.code!=='password_required'&&error.code!=='password_incorrect'){await recovery.clear();toast(errorMessage(error));return false;}
+  const entered=await askPassword(name,error.code==='password_incorrect');
+  if(entered===null){await recovery.clear();return false;}
+  password=entered;
+ }
+}
+const recoveryReady=invoke<string|null>('recovery_dir').then(dir=>recovery.setDir(dir)).catch(()=>{});
+void listen('open-document',()=>{void openPending();});
+void recoveryReady.then(async()=>{if(!await restoreRecovery())await openPending();}).catch(error=>toast(errorMessage(error)));
 // ui-smoke 테스트 빌드에서만 WebView2 자동화용 테스트 API를 노출합니다.
 void invoke<boolean>('ui_test_enabled').then(enabled=>{
  if(enabled)window.__dalpdfTest={

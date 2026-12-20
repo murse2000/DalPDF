@@ -134,3 +134,7 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag --title "DalPDF $GITHUB_REF_NAME" --notes-file "releases/$GITHUB_REF_NAME.md"
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+      - name: 공개 릴리즈 검증
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-release.mjs --version "${GITHUB_REF_NAME#v}" --artifacts artifacts

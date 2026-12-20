@@ -1,0 +1,44 @@
+name: DalPDF 경량 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: dalpdf-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-test:
+    name: 검증 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: node scripts/fetch-pdfium.mjs
+      - name: 번역 리소스 경로 생성
+        run: node -e "const fs=require('fs'); for (const p of ['windows','windows-vulkan','model','mac']) fs.mkdirSync('src-tauri/translation/'+p,{recursive:true})"
+      - run: npm run version:check
+      - run: npm run check
+      - run: npm test
+      - run: npm run test:updater

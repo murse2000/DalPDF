@@ -31,6 +31,19 @@ struct PendingFile(Mutex<Option<String>>);
 fn pending_file(state: tauri::State<'_, PendingFile>) -> Option<String> {
     state.0.lock().ok()?.take()
 }
+// 저장하지 않은 편집본을 보관하는 앱 로컬 데이터 폴더입니다. 실제 입출력은 PDF 작업기가 처리합니다.
+#[tauri::command]
+fn recovery_dir(app: tauri::AppHandle) -> Result<String, String> {
+    // UI 자동화 빌드는 실제 사용자 데이터 폴더에 복구본을 남기지 않습니다.
+    #[cfg(feature = "ui-smoke")]
+    if std::env::var("DALPDF_UI_DEBUG_PORT").is_ok() {
+        return Err("UI 자동화 빌드에서는 복구 스냅샷을 사용하지 않습니다.".into());
+    }
+    app.path()
+        .app_local_data_dir()
+        .map(|path| path.join("recovery").to_string_lossy().into_owned())
+        .map_err(|error| error.to_string())
+}
 // UI 자동화 테스트 빌드(ui-smoke)에서만 테스트 API를 허용합니다.
 #[tauri::command]
 fn ui_test_enabled() -> bool {
@@ -137,6 +150,7 @@ fn main() {
             export_overview,
             printing::print_document,
             pending_file,
+            recovery_dir,
             ui_test_enabled,
             updater::check_update,
             updater::install_update,

@@ -7,6 +7,8 @@ DalZip의 곰·초승달 브랜드와 남색 유리 질감을 적용한 Windows/
 - 파일 선택, 드래그 앤드 드롭, OS의 PDF 파일 연결로 열기
 - 암호로 보호된 PDF 열기·병합·문서 비교: 파일마다 암호를 입력받고, 틀리면 다시 입력받습니다. 저장한 PDF는 원래 암호를 유지하며 번역·추출 PDF는 새 평문 문서로 만듭니다.
 - 페이지 관리: 썸네일에서 페이지 회전(왼쪽·오른쪽), 드래그 또는 위·아래 버튼으로 순서 이동, 삭제, 빈 페이지 추가. 실행 취소·다시 실행과 연동
+- 문서 구조 보호: 디지털 서명·양식·책갈피가 있는 문서는 파일 정보에 구조 요소 수를 표시하고, 페이지 이동·삭제·빈 페이지 추가 전 구조 유실 가능성을 경고
+- 비정상 종료 복구: 편집 중인 문서를 앱 로컬 데이터에 자동 스냅샷으로 보관하고 재실행 시 복구 여부를 확인. 저장·폐기 시 복구본을 삭제
 - 상단 버튼으로 왼쪽 사이드바 숨기기·펼치기. 전환할 때 읽던 위치 유지
 - 연속 스크롤, 확대·축소, 너비 맞춤, 페이지 이동, 문서 텍스트 검색
 - 화면 주변 페이지만 렌더링하고, 이미지 캐시는 최대 8개 및 약 64MiB의 문자열 용량으로 제한
@@ -28,7 +30,7 @@ DalZip의 곰·초승달 브랜드와 남색 유리 질감을 적용한 Windows/
 - 스캔 이미지 안의 글자는 텍스트 개체가 아니므로 직접 텍스트 수정 대상이 아닙니다. OCR은 구현하지 않았습니다.
 - TTF 대체 시 텍스트의 변환, 채움색, 렌더링 모드와 페이지 개체 순서를 유지합니다. 클리핑된 텍스트의 글꼴 교체는 지원하지 않습니다.
 - 디지털 서명 유지, 양식 편집은 현재 제공하지 않습니다.
-- 페이지 순서 이동·삭제·빈 페이지 추가는 새 PDF에 페이지를 복사해 재구성합니다. 문서 수준 책갈피·서명·양식 구조 등은 유지되지 않을 수 있습니다.
+- 페이지 순서 이동·삭제·빈 페이지 추가는 새 PDF에 페이지를 복사해 재구성합니다. 문서 수준 책갈피·서명·양식 구조 등은 유지되지 않을 수 있으며, 이런 구조가 감지되면 문서 구조 요소 수와 함께 유실 가능성을 경고합니다.
 - 저장은 전체 PDF를 다시 기록합니다. 큰 문서의 편집 이력 생성 및 저장에는 디스크 공간과 시간이 필요합니다.
 - UI는 Liquid Glass에서 영감을 받은 공통 웹 UI입니다. Apple의 네이티브 Liquid Glass API를 사용하는 SwiftUI 앱은 아닙니다.
 
@@ -42,6 +44,8 @@ DalZip의 곰·초승달 브랜드와 남색 유리 질감을 적용한 Windows/
 자동 업데이트는 사용자가 설치를 선택한 뒤 모델의 SHA256을 확인합니다. 릴리즈의 모델과 같으면 모델을 사용자 데이터 폴더에 보존하고 모델이 빠진 경량 업데이트를 받습니다. 모델이 달라지거나 보존·검증에 실패하면 전체 설치 파일을 받습니다. 최초 설치 파일에는 모델이 포함되며, `-light` 파일은 앱 내부 업데이트 전용입니다. 이 기능이 없는 0.1.2 이하에서 새 버전으로 처음 이동할 때에는 전체 업데이트가 한 번 필요합니다. 경량 파일도 전체 파일과 같은 공개키로 서명을 검증합니다.
 
 모델 캐시는 `app_local_data_dir/models/<SHA256>.gguf`에 저장되며 문서 내용은 전송하지 않습니다. 모델 변경 시 `src-tauri/model.sha256`과 다운로드 원본 URL을 함께 갱신해야 합니다. 앱, 릴리즈 피드와 Windows 경량 설치 훅은 같은 해시 파일을 읽습니다.
+
+저장하지 않은 편집 스냅샷은 `app_local_data_dir/recovery`에 임시 보관되며 저장하거나 변경을 버리면 삭제됩니다. 암호 문서는 암호화된 상태로 보관하고 암호 자체는 저장하지 않으므로 복구 시 다시 입력받습니다.
 
 Windows 버전은 GitHub Actions의 Windows runner에서 빌드하며, CI에서 빌드된 앱의 WebView2 UI 흐름(암호 대화상자·오답 안내·문서 열림, 페이지 관리, 암호 PDF 병합·비교, WCAG 2 A/AA axe-core 접근성)과 NSIS 전체·경량 설치 파일 내용(모델 SHA256·Vulkan 엔진 SHA256·엔진 라이선스·경량 모델 제외)을 자동 검증합니다. 실제 Windows 기기에서 로컬 빌드 앱으로 같은 흐름을 확인했으며, 설치 파일 설치·전체 편집·인쇄는 아직 실기기에서 검증하지 못했습니다. 배포용 Apple 공증 및 Windows 코드 서명은 적용하지 않았습니다.
 
@@ -59,7 +63,9 @@ npm run version:check
 npm run app:build -- --bundles app
 ```
 
-`npm run version:check`는 package·lock·Cargo·Tauri·`src/main.ts`·README·릴리즈 노트의 버전 일치를 검사합니다.
+`npm run version:check`는 package·lock·Cargo·Tauri·`src/main.ts`·README·릴리즈 노트의 버전 일치를 검사합니다. `npm run verify:release`는 공개된 GitHub 릴리즈의 태그·자산·노트·`latest.json`·`SHA256SUMS.txt`·minisign 서명을 검증합니다. 릴리즈 작업의 로컬 산출물까지 확인하려면 `--artifacts artifacts`, 경량 패키지 본문 서명까지 내려받아 확인하려면 `--download-light`를 붙입니다. GitHub Actions의 릴리즈 공개 단계 뒤에서도 자동 실행합니다.
+
+`main` 브랜치 push와 pull request에서는 `.github/workflows/ci.yml`의 경량 CI가 Windows·macOS에서 `version:check`·`check`·`test`·`test:updater`를 실행합니다. 전체 패키징과 Windows UI smoke는 태그·수동 실행 workflow에서 수행합니다.
 
 Windows에서 빌드:
 
@@ -72,6 +78,8 @@ npm run test:ui
 `npm run test:ui`는 테스트 전용 `ui-smoke` Cargo feature로 앱을 빌드한 뒤 WebView2 원격 디버깅으로 실행해 암호 대화상자·오답 재입력·문서 열림, 페이지 회전·빈 페이지 추가·삭제, 암호 PDF 병합·문서 비교, WCAG 2 A/AA axe-core 접근성 검사를 자동 검증합니다. `DALPDF_UI_DEBUG_PORT`와 테스트 API는 `ui-smoke` 빌드에서만 동작하며 일반 릴리즈 빌드에는 포함되지 않습니다. GitHub Actions의 Windows job에서도 빌드 후 실행합니다.
 
 `scripts/check-windows-installers.ps1`은 `artifacts`의 전체·경량 NSIS 설치 파일을 7-Zip으로 열어 모델 GGUF·Vulkan 엔진 DLL·엔진 라이선스 해시와 경량 설치 파일의 모델 제외를 검증합니다. GitHub Actions Windows job에서 패키징 뒤 자동 실행합니다.
+
+실제 Windows 기기에서 설치·업그레이드·제거·실행 중 잠금·경량 설치를 자동 점검하고, 인쇄·전체 편집·Vulkan GPU 번역 속도 등 수동 항목을 기록하려면 `pwsh -NoProfile -File scripts/windows-device-qa.ps1 -RunInstallCycle`과 `tests/WINDOWS_QA.md` 체크리스트를 사용합니다.
 
 macOS에서 Windows 교차 빌드 시 `cargo-xwin`, Windows x64 Rust 타깃, Homebrew LLVM/LLD/NSIS가 필요합니다.
 

@@ -3,9 +3,11 @@ use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    io::Cursor,
+    fs,
+    io::{Cursor, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
@@ -138,6 +140,10 @@ pub enum Request {
     MovePage { from: i32, to: i32 },
     DeletePage { page: i32 },
     InsertBlankPage { index: i32 },
+    RecoveryStatus { dir: String },
+    OpenRecovery { dir: String, password: Option<String> },
+    WriteRecovery { dir: String },
+    ClearRecovery { dir: String },
     Save {
         path: String,
     },
@@ -244,6 +250,82 @@ fn save_atomic(pdfium: &Pdfium, doc: &PdfDocument, path: &str, password: Option<
     Ok(())
 }
 
+const RECOVERY_VERSION: u32 = 1;
+const RECOVERY_PDF: &str = "document.pdf";
+const RECOVERY_META: &str = "meta.json";
+
+// 저장하지 않은 편집본을 앱 데이터 폴더에 보관해 비정상 종료 뒤 복구할 수 있게 합니다.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryMeta {
+    pub version: u32,
+    pub original_path: String,
+    pub saved_at: u64,
+    pub pages: i32,
+    pub encrypted: bool,
+}
+
+fn recovery_paths(dir: &str) -> Result<(PathBuf, PathBuf)> {
+    if dir.trim().is_empty() {
+        return Err("복구 경로가 비어 있습니다.".into());
+    }
+    let base = PathBuf::from(dir);
+    Ok((base.join(RECOVERY_PDF), base.join(RECOVERY_META)))
+}
+
+fn read_recovery(dir: &str) -> Result<Option<(RecoveryMeta, PathBuf)>> {
+    let (document, meta_path) = recovery_paths(dir)?;
+    let Ok(text) = fs::read_to_string(&meta_path) else {
+        return Ok(None);
+    };
+    let Ok(meta) = serde_json::from_str::<RecoveryMeta>(&text) else {
+        return Ok(None);
+    };
+    if meta.version != RECOVERY_VERSION || meta.original_path.trim().is_empty() || meta.pages <= 0 {
+        return Ok(None);
+    }
+    let valid = fs::metadata(&document)
+        .map(|info| info.is_file() && info.len() > 0)
+        .unwrap_or(false);
+    Ok(valid.then_some((meta, document)))
+}
+
+fn write_recovery(pdfium: &Pdfium, session: &Session, dir: &str) -> Result<()> {
+    let (document, meta_path) = recovery_paths(dir)?;
+    fs::create_dir_all(Path::new(dir)).map_err(err)?;
+    let document_text = document.to_string_lossy();
+    save_atomic(pdfium, &session.doc, document_text.as_ref(), session.password())?;
+    let meta = RecoveryMeta {
+        version: RECOVERY_VERSION,
+        original_path: session.path.clone(),
+        saved_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0),
+        pages: session.doc.pages().len(),
+        encrypted: session.password.is_some(),
+    };
+    let text = serde_json::to_string_pretty(&meta).map_err(err)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+    file.write_all(text.as_bytes()).map_err(err)?;
+    file.as_file().sync_all().map_err(err)?;
+    file.persist(&meta_path).map_err(err)?;
+    Ok(())
+}
+
+fn clear_recovery(dir: &str) -> Result<()> {
+    let (document, meta_path) = recovery_paths(dir)?;
+    for path in [document, meta_path] {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(err(error)),
+        }
+    }
+    // 다른 파일이 남아 있으면 디렉터리를 유지합니다.
+    let _ = fs::remove_dir(Path::new(dir));
+    Ok(())
+}
+
 pub fn page_range(input: &str, count: i32) -> Result<Vec<i32>> {
     let mut result = Vec::new();
     for part in input.split(',') {
@@ -288,8 +370,13 @@ fn info(s: &Session) -> Result<Value> {
         .iter()
         .map(|r| json!({"width":r.width().value,"height":r.height().value}))
         .collect();
+    let structure = json!({
+        "bookmarks": s.doc.bookmarks().iter().count(),
+        "forms": s.doc.form().is_some(),
+        "signatures": s.doc.signatures().len(),
+    });
     Ok(
-        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.doc.permissions().can_modify_document_content().map_err(err)?,"encrypted":s.password.is_some()}),
+        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.doc.permissions().can_modify_document_content().map_err(err)?,"encrypted":s.password.is_some(),"structure":structure}),
     )
 }
 
@@ -316,31 +403,76 @@ pub fn handle<'a>(
     state: &mut Option<Session<'a>>,
     req: Request,
 ) -> Result<Value> {
-    if let Request::Open { path, password } = req {
-        let doc = open_document(pdfium, &path, password.as_deref())?;
-        if doc.pages().is_empty() {
-            return Err("페이지가 없는 PDF입니다.".into());
+    let req = match req {
+        Request::Open { path, password } => {
+            let doc = open_document(pdfium, &path, password.as_deref())?;
+            if doc.pages().is_empty() {
+                return Err("페이지가 없는 PDF입니다.".into());
+            }
+            let password = password.map(|value| Arc::new(Zeroizing::new(value)));
+            let next = Session {
+                doc,
+                path,
+                password,
+                undo: Vec::new(),
+                redo: Vec::new(),
+                revision: 0,
+                backing: None,
+            };
+            let result = info(&next)?;
+            *state = Some(next);
+            return Ok(result);
         }
-        let password = password.map(|value| Arc::new(Zeroizing::new(value)));
-        let next = Session {
-            doc,
-            path,
-            password,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            revision: 0,
-            backing: None,
-        };
-        let result = info(&next)?;
-        *state = Some(next);
-        return Ok(result);
-    }
+        Request::RecoveryStatus { dir } => {
+            let status = match read_recovery(&dir) {
+                Ok(Some((meta, _))) => serde_json::to_value(meta).map_err(err)?,
+                _ => Value::Null,
+            };
+            return Ok(status);
+        }
+        Request::ClearRecovery { dir } => {
+            clear_recovery(&dir)?;
+            return Ok(json!(true));
+        }
+        Request::OpenRecovery { dir, password } => {
+            let (meta, document) = read_recovery(&dir)?.ok_or("복구할 편집본이 없습니다.")?;
+            let document_text = document.to_string_lossy();
+            let doc = match open_document(pdfium, document_text.as_ref(), password.as_deref()) {
+                Ok(doc) => doc,
+                Err(ApiError::PasswordRequired { .. } | ApiError::PasswordIncorrect { .. }) => {
+                    return Err(password_error(&meta.original_path, password.as_deref()));
+                }
+                Err(error) => return Err(error),
+            };
+            if doc.pages().is_empty() {
+                return Err("복구할 편집본에 페이지가 없습니다.".into());
+            }
+            let password = password.map(|value| Arc::new(Zeroizing::new(value)));
+            let next = Session {
+                doc,
+                path: meta.original_path,
+                password,
+                undo: Vec::new(),
+                redo: Vec::new(),
+                revision: 0,
+                backing: None,
+            };
+            let result = info(&next)?;
+            *state = Some(next);
+            return Ok(result);
+        }
+        other => other,
+    };
     let s = state.as_mut().ok_or("PDF를 먼저 열어 주세요.")?;
     // Arc 복제라 요청마다 평문 암호를 새로 할당하지 않습니다.
     let secret = s.password.clone();
     let password = secret.as_deref().map(|value| value.as_str());
     match req {
         Request::Info => info(s),
+        Request::WriteRecovery { dir } => {
+            write_recovery(pdfium, s, &dir)?;
+            Ok(json!(true))
+        }
         Request::DocumentText { path, password: file_password, start, count } => {
             let external = match path.as_deref() {
                 Some(p) => Some(open_document(pdfium, p, file_password.as_deref())?),
@@ -1514,6 +1646,52 @@ mod tests {
         assert_eq!(merged["pages"].as_array().unwrap().len(), 13);
         assert_eq!(merged["encrypted"], false);
     }
+    fn write_structured_fixture(path: &Path) {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R /AcroForm 8 0 R >>",
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Contents 6 0 R /Annots [7 0 R 9 0 R] >>",
+            "<< /Title (Outline One) /Parent 3 0 R /Dest [4 0 R /Fit] >>",
+            "<< /Length 0 >>\nstream\n\nendstream",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (value) /Rect [20 20 120 40] /F 4 /P 4 0 R >>",
+            "<< /Fields [7 0 R 9 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [20 60 120 80] /F 4 /P 4 0 R /V 10 0 R >>",
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0 0 0] /Contents <00> >>",
+        ];
+        let mut pdf = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, object).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes(),
+        );
+        std::fs::write(path, pdf).unwrap();
+    }
+    #[test]
+    fn info_reports_document_structure_for_page_rebuild_warning() {
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("structured.pdf");
+        write_structured_fixture(&path);
+        let mut state = None;
+        let opened = handle(&pdfium, &mut state, Request::Open { path: path.to_string_lossy().into(), password: None }).unwrap();
+        assert_eq!(opened["structure"]["bookmarks"], 1);
+        assert_eq!(opened["structure"]["forms"], true);
+        assert_eq!(opened["structure"]["signatures"], 1);
+        let inserted = handle(&pdfium, &mut state, Request::InsertBlankPage { index: 1 }).unwrap();
+        assert_eq!(inserted["pages"].as_array().unwrap().len(), 2);
+        assert_eq!(inserted["structure"]["bookmarks"], 0);
+        assert_eq!(inserted["structure"]["forms"], false);
+        assert_eq!(inserted["structure"]["signatures"], 0);
+    }
     #[test]
     fn pages_can_be_rotated_moved_deleted_and_inserted_with_undo() {
         fn text_at<'a>(pdfium: &'a Pdfium, state: &mut Option<Session<'a>>, page: i32) -> String {
@@ -1578,6 +1756,158 @@ mod tests {
         handle(&pdfium, &mut one, Request::Open { path: single.to_string_lossy().into(), password: None }).unwrap();
         assert!(handle(&pdfium, &mut one, Request::DeletePage { page: 0 }).is_err());
         assert!(handle(&pdfium, &mut one, Request::MovePage { from: 0, to: 1 }).is_err());
+    }
+    #[test]
+    fn recovery_snapshot_restores_unsaved_edits_and_clears() {
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.pdf");
+        fixture(&pdfium, &source, 2);
+        let recovery = dir.path().join("recovery");
+        let recovery_text = recovery.to_string_lossy().into_owned();
+        let mut state = None;
+        handle(
+            &pdfium,
+            &mut state,
+            Request::Open { path: source.to_string_lossy().into(), password: None },
+        )
+        .unwrap();
+        assert_eq!(
+            handle(&pdfium, &mut state, Request::RecoveryStatus { dir: recovery_text.clone() }).unwrap(),
+            Value::Null
+        );
+        handle(&pdfium, &mut state, Request::RotatePage { page: 0, clockwise: true }).unwrap();
+        handle(&pdfium, &mut state, Request::WriteRecovery { dir: recovery_text.clone() }).unwrap();
+        let meta = handle(&pdfium, &mut state, Request::RecoveryStatus { dir: recovery_text.clone() }).unwrap();
+        assert_eq!(meta["version"], 1);
+        assert_eq!(meta["original_path"].as_str().unwrap(), source.to_string_lossy().as_ref());
+        assert_eq!(meta["pages"], 2);
+        assert_eq!(meta["encrypted"], false);
+        assert!(meta["saved_at"].as_u64().unwrap() > 0);
+
+        // 앱이 비정상 종료되어 엔진 세션이 사라진 뒤에도 복구본을 다시 열 수 있어야 합니다.
+        drop(state.take());
+        let mut recovered = None;
+        let opened = handle(
+            &pdfium,
+            &mut recovered,
+            Request::OpenRecovery { dir: recovery_text.clone(), password: None },
+        )
+        .unwrap();
+        assert_eq!(opened["path"].as_str().unwrap(), source.to_string_lossy().as_ref());
+        assert_eq!(opened["pages"].as_array().unwrap().len(), 2);
+        assert!(opened["pages"][0]["width"].as_f64().unwrap() > opened["pages"][0]["height"].as_f64().unwrap());
+        assert_eq!(opened["structure"]["bookmarks"], 0);
+
+        let saved_path = dir.path().join("saved.pdf");
+        let saved = handle(
+            &pdfium,
+            &mut recovered,
+            Request::Save { path: saved_path.to_string_lossy().into() },
+        )
+        .unwrap();
+        assert_eq!(saved["path"].as_str().unwrap(), saved_path.to_string_lossy().as_ref());
+        assert_eq!(
+            handle(&pdfium, &mut recovered, Request::ClearRecovery { dir: recovery_text.clone() }).unwrap(),
+            json!(true)
+        );
+        assert_eq!(
+            handle(&pdfium, &mut recovered, Request::RecoveryStatus { dir: recovery_text.clone() }).unwrap(),
+            Value::Null
+        );
+        assert!(!recovery.join("document.pdf").exists());
+        assert!(!recovery.join("meta.json").exists());
+        assert!(handle(
+            &pdfium,
+            &mut recovered,
+            Request::OpenRecovery { dir: recovery_text, password: None }
+        )
+        .is_err());
+    }
+    #[test]
+    fn recovery_preserves_encryption_and_original_password_errors() {
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/encrypted.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let recovery = dir.path().join("recovery");
+        let recovery_text = recovery.to_string_lossy().into_owned();
+        let mut state = None;
+        handle(
+            &pdfium,
+            &mut state,
+            Request::Open { path: source.clone(), password: Some("dalpdf-open".into()) },
+        )
+        .unwrap();
+        handle(&pdfium, &mut state, Request::RotatePage { page: 0, clockwise: true }).unwrap();
+        handle(&pdfium, &mut state, Request::WriteRecovery { dir: recovery_text.clone() }).unwrap();
+        let meta = handle(&pdfium, &mut state, Request::RecoveryStatus { dir: recovery_text.clone() }).unwrap();
+        assert_eq!(meta["encrypted"], true);
+        assert_eq!(meta["pages"], 12);
+        assert_eq!(meta["original_path"].as_str().unwrap(), source.as_str());
+
+        // 복구 파일은 원래 암호화를 유지하며 평문 암호를 저장하지 않습니다.
+        drop(state.take());
+        assert!(pdfium.load_pdf_from_file(&recovery.join("document.pdf"), None).is_err());
+        let mut recovered = None;
+        assert_eq!(
+            handle(
+                &pdfium,
+                &mut recovered,
+                Request::OpenRecovery { dir: recovery_text.clone(), password: None }
+            )
+            .unwrap_err(),
+            ApiError::PasswordRequired { path: source.clone() }
+        );
+        assert_eq!(
+            handle(
+                &pdfium,
+                &mut recovered,
+                Request::OpenRecovery { dir: recovery_text.clone(), password: Some("wrong".into()) }
+            )
+            .unwrap_err(),
+            ApiError::PasswordIncorrect { path: source.clone() }
+        );
+        let opened = handle(
+            &pdfium,
+            &mut recovered,
+            Request::OpenRecovery { dir: recovery_text.clone(), password: Some("dalpdf-open".into()) },
+        )
+        .unwrap();
+        assert_eq!(opened["encrypted"], true);
+        assert_eq!(opened["path"].as_str().unwrap(), source.as_str());
+        assert_eq!(opened["pages"].as_array().unwrap().len(), 12);
+        assert_eq!(
+            handle(&pdfium, &mut recovered, Request::ClearRecovery { dir: recovery_text }).unwrap(),
+            json!(true)
+        );
+    }
+    #[test]
+    fn recovery_status_ignores_missing_or_corrupt_files() {
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let recovery = dir.path().join("recovery");
+        fs::create_dir_all(&recovery).unwrap();
+        fs::write(recovery.join("meta.json"), "{").unwrap();
+        let recovery_text = recovery.to_string_lossy().into_owned();
+        let mut state = None;
+        assert_eq!(
+            handle(&pdfium, &mut state, Request::RecoveryStatus { dir: recovery_text.clone() }).unwrap(),
+            Value::Null
+        );
+        assert!(handle(
+            &pdfium,
+            &mut state,
+            Request::OpenRecovery { dir: recovery_text.clone(), password: None }
+        )
+        .is_err());
+        fs::remove_file(recovery.join("meta.json")).unwrap();
+        assert_eq!(
+            handle(&pdfium, &mut state, Request::RecoveryStatus { dir: recovery_text }).unwrap(),
+            Value::Null
+        );
     }
     #[test]
     fn annotations_save_move_undo_and_rotated_coordinates() {
