@@ -63,25 +63,31 @@ async function waitFor(send, label, predicate, timeout = 15000) {
 
 let child = null;
 let socket = null;
+let appLogs = '';
 const created = [];
 try {
     if (!fs.existsSync(exe)) throw new Error(`빌드된 앱이 없습니다: ${exe}`);
     created.push(...ensureResources());
     child = spawn(exe, [pdf], {
         env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`},
-        stdio: 'ignore',
+        stdio: ['ignore', 'pipe', 'pipe'],
     });
+    child.stdout?.on('data', chunk => { appLogs = (appLogs + chunk).slice(-4000); });
+    child.stderr?.on('data', chunk => { appLogs = (appLogs + chunk).slice(-4000); });
     const target = await (async () => {
         const started = Date.now();
-        while (Date.now() - started < 40000) {
+        let lastError = '';
+        while (Date.now() - started < 60000) {
+            if (child.exitCode !== null) throw new Error(`앱이 실행 중 종료되었습니다 (code ${child.exitCode}): ${appLogs}`);
             try {
                 const list = await (await fetch(`${base}/json`)).json();
                 const page = list.find(item => item.type === 'page');
                 if (page) return page;
-            } catch {}
+                lastError = 'page target 없음';
+            } catch (error) { lastError = String(error); }
             await sleep(300);
         }
-        throw new Error('WebView2 디버깅 대상에 연결하지 못했습니다.');
+        throw new Error(`WebView2 디버깅 대상에 연결하지 못했습니다 (${lastError}): ${appLogs}`);
     })();
 
     socket = new WebSocket(target.webSocketDebuggerUrl);

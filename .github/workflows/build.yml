@@ -73,6 +73,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
       - if: runner.os == 'Windows'
+        name: Install WebView2 Runtime
+        shell: pwsh
+        run: |
+          $installer = "$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe"
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+          Start-Process -FilePath $installer -ArgumentList '/silent','/install' -Wait
+      - if: runner.os == 'Windows'
         name: Windows WebView2 UI smoke
         shell: pwsh
         run: node scripts/windows-ui-smoke.mjs
