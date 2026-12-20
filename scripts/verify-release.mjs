@@ -335,22 +335,31 @@ async function main() {
     if (latestRelease.draft || latestRelease.prerelease) notesInSync('최신 릴리스가 초안 또는 사전 공개입니다.');
 
     const digests = assetDigests(release);
-    const assets = new Map((release.assets ?? []).map(asset => [asset.name, asset]));
-    const [latestText, sumsText] = await Promise.all([
+    const [initialLatestText, sumsText] = await Promise.all([
         fetchWithRetry(`https://github.com/${repo}/releases/latest/download/latest.json`),
         fetchWithRetry(`https://github.com/${repo}/releases/download/v${version}/SHA256SUMS.txt`),
     ]);
+    // 릴리즈 공개 직후 latest 리다이렉트가 이전 버전을 잠시 가리킬 수 있어 새 버전이 나올 때까지 재시도합니다.
+    let latestText = initialLatestText;
+    let manifest;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            manifest = JSON.parse(latestText);
+        } catch {
+            manifest = undefined;
+        }
+        if (manifest?.version === version) break;
+        if (attempt < 2) {
+            await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1)));
+            latestText = await fetchWithRetry(`https://github.com/${repo}/releases/latest/download/latest.json`);
+        }
+    }
     for (const [name, text] of [['latest.json', latestText], ['SHA256SUMS.txt', sumsText]]) {
         const expected = digests.get(name);
         if (expected && sha256Hex(Buffer.from(text, 'utf8')) !== expected) issues.push(`공개 ${name} 내용이 GitHub 자산 digest와 다릅니다.`);
     }
 
-    let manifest;
-    try {
-        manifest = JSON.parse(latestText);
-    } catch {
-        notesInSync('latest.json을 JSON으로 해석하지 못했습니다.');
-    }
+    if (!manifest) issues.push('latest.json을 JSON으로 해석하지 못했습니다.');
     if (manifest) {
         issues.push(...validateLatestManifest({manifest, version, notes, modelSha, publicKeyBase64: publicKey, repo}).map(message => `latest.json: ${message}`));
     }
