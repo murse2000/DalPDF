@@ -342,14 +342,14 @@ async function main() {
     // 릴리즈 공개 직후 latest 리다이렉트가 이전 버전을 잠시 가리킬 수 있어 새 버전이 나올 때까지 재시도합니다.
     let latestText = initialLatestText;
     let manifest;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
         try {
             manifest = JSON.parse(latestText);
         } catch {
             manifest = undefined;
         }
         if (manifest?.version === version) break;
-        if (attempt < 2) {
+        if (attempt < 4) {
             await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1)));
             latestText = await fetchWithRetry(`https://github.com/${repo}/releases/latest/download/latest.json`);
         }
