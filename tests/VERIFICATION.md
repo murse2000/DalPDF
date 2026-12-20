@@ -194,3 +194,18 @@ Apple 공증 및 Windows Authenticode 서명은 미적용이며, 업데이트 �
 - 최종 CI `50510420142`에서 macOS/Windows 검증·테스트·전체/경량 패키지 빌드 성공, release job 성공. 공개 릴리즈 https://github.com/murse2000/DalPDF/releases/tag/v0.1.5 및 원격 태그 `90ca91c195f13136b2f353f440527ef1c9ee69ca` 확인. 비인증 `latest/download/latest.json` 200 응답, 버전 0.1.5, 기존 모델 SHA256 `0ce20058cc0ed6b6c9213bb383589327e458c12ffce0842fc96867042d669c75`, 전체·경량 4개 서명 URL 연결 확인.
 - 체크섬 대상 10개 파일의 GitHub SHA256이 SHA256SUMS.txt와 일치. 직접 내려받은 latest.json·경량 패키지 2개·서명 2개 SHA256 일치 확인. macOS 경량 앱 tar.gz에 `translation/mac/llama-b10813` 경로 포함과 모델 GGUF 제외 확인. Windows·macOS 경량 패키지 모두 기존 공개키로 서명 검증 및 변조 거부 테스트 통과.
 - Windows Vulkan 패키지 `b10813` ZIP(SHA256 `c0fc5ade21e745d61182c4b6e7cc64ce94d417bb5588a6325de5831b7307f429`)의 파일별 해시·imports를 `tests/windows-gpu-packaging.json`에 갱신. ZIP에 `LICENSE`가 없어 빌드 스크립트가 raw b10813 LICENSE를 엔진 폴더에 추가함. Windows 경량 설치 파일 내부의 모델 제외는 7-Zip 없이 직접 확인하지 않았고 설치기 CI 테스트와 서명 검증으로 대체. Windows 실기기 설치·전체 편집·인쇄와 Vulkan GPU 실행은 미검증.
+
+## 2026-12-20 v0.1.5 이후 후속 개선 검증
+
+- 암호 PDF 병합·문서 비교: 파일별 암호를 전달하는 Rust 통합 테스트 추가. 비교 대상의 암호 없음/오답을 `ApiError::PasswordRequired/PasswordIncorrect { path }`로 구분하고, 올바른 암호로 12페이지 비교와 13페이지 병합 성공 확인. 검색은 텍스트 추출이 금지된 AES-256 문서에서 거부되는 회귀 테스트 추가.
+- 오류 구조화: 엔진 `ApiError` enum과 프론트 `src/errors.ts`(`toError`/`errorMessage`), `src/password-dialog.ts`를 도입하고 기존 `String(e)` 표시를 오류 정규화로 통일. 오류 정규화·암호 대화상자 단위 테스트 4개 추가.
+- 암호 보관: `Session` 암호를 `Arc<Zeroizing<String>>`으로 보관해 요청마다 평문 String을 복제하지 않고 마지막 참조 해제 시 0으로 덮어씀. `info()`에 `encrypted` 추가, 암호 문서는 파일 정보에 `암호 유지`를 표시하고 저장 시 원래 암호 유지 안내.
+- 테스트 격리: `tests/sample.pdf`를 덮어쓰던 엔진 테스트의 fixture 재생성을 제거해 테스트 실행 후에도 작업 트리가 깨끗함을 확인. `.gitattributes`로 소스·설정 파일 LF 고정.
+- 번역 엔진 단일 소스: `src-tauri/translation.lock.json`으로 릴리즈·자산·SHA256·라이선스를 통합하고 `fetch-translation.py`와 `acceleration.rs`가 이를 읽도록 변경. `translation-lock` 테스트로 문서·패키징 기록 불일치 차단.
+- 엔진 미러: https://github.com/murse2000/DalPDF/releases/tag/engine-b10813 에 검증된 b10813 자산 4개를 Pre-release(`--latest=false`)로 공개. v0.1.5가 계속 Latest이며 `releases/latest/download/latest.json`도 0.1.5 응답 확인. 미러 ZIP·LICENSE 다운로드 SHA256 일치. 다운로드 스크립트는 미러 우선, 업스트림 폴백.
+- 버전 자동화: `scripts/bump-version.mjs`(`--check`)로 package·lock·Cargo·Tauri·`src/main.ts`·README·릴리즈 노트 일치 검증/일괄 갱신. 테스트 통과.
+- 로컬 검사 통과: `npm run check`, `version:check`, Node 29개, Rust 24개 통과·8개 ignored, Vitest 32개, 업데이트/기본 앱 16개.
+- Windows UI E2E: `scripts/windows-ui-smoke.mjs`로 빌드 앱을 WebView2 원격 디버깅으로 실행. 로컬 및 CI Windows runner에서 암호 대화상자 → 오답 안내 → 정답 입력 → `encrypted.pdf` 12페이지·`암호 유지` 표시 확인.
+- CI `50581147550`(workflow_dispatch): macOS/Windows `npm run check`·`npm test`·`test:updater`·전체/경량 패키징 성공, 일반 테스트 macOS 102개/Windows 101개. Windows WebView2 UI smoke 통과, release job은 태그가 아니라 스킵.
+- CI 환경 대응: Windows Server 2025 runner에 WebView2 Runtime이 없어 Microsoft 공식 Evergreen Bootstrapper를 설치하는 단계 추가. `wry`가 WebView2 EnvironmentOptions를 직접 설정해 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`가 무시되는 것을 확인하고, Tauri 창을 `WebviewWindowBuilder`로 생성하며 숫자 `DALPDF_UI_DEBUG_PORT` 환경변수가 있을 때만 `--remote-debugging-port`를 명시 전달하도록 변경(일반 실행에서는 비활성). macOS clippy `unused_mut` 오류도 shadowing으로 수정.
+- 미검증/후속: 병합·비교는 OS 파일 대화상자 때문에 UI E2E에 포함하지 않았고 Rust 통합 테스트로 검증. Apple 공증·Windows Authenticode는 인증서가 없어 미적용. `pdfium-render` 0.9.4의 R5/R6 미지원으로 인한 raw 바인딩 이중 보관과 파일 2회 열기는 업스트림 패치가 필요. Windows 실기기 설치·전체 편집·인쇄와 Vulkan GPU 실행은 미검증.
