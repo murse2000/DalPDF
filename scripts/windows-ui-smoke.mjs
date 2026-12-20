@@ -88,10 +88,11 @@ const created = [];
 try {
     if (!fs.existsSync(exe)) throw new Error(`빌드된 앱이 없습니다: ${exe}`);
     created.push(...ensureResources());
-    child = spawn(exe, [pdf], {
-        env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`},
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    // 일부 Windows 환경에서 spawn의 env 옵션이 WebView2로 전달되지 않는 사례가 있어
+    // 현재 프로세스 환경변수에 설정한 뒤 그대로 상속합니다.
+    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
+    console.log(`node ${process.version}, WebView2 port ${port}, ${process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS}`);
+    child = spawn(exe, [pdf], {stdio: ['ignore', 'pipe', 'pipe']});
     child.stdout?.on('data', chunk => { appLogs = (appLogs + chunk).slice(-4000); });
     child.stderr?.on('data', chunk => { appLogs = (appLogs + chunk).slice(-4000); });
     const target = await (async () => {
