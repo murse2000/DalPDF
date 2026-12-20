@@ -1,7 +1,7 @@
 // 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 암호 PDF 열기 흐름을 검증합니다.
 import fs from 'node:fs';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 if (process.platform !== 'win32') {
@@ -58,6 +58,26 @@ async function waitFor(send, label, predicate, timeout = 15000) {
         if (state && predicate(state)) return state;
         if (Date.now() - started > timeout) throw new Error(`${label} 시간 초과: ${JSON.stringify(state)}`);
         await sleep(200);
+    }
+}
+
+function diagnostics() {
+    try {
+        const script = [
+            "$ErrorActionPreference='SilentlyContinue'",
+            "'--- webview2 runtime ---'",
+            "Get-ChildItem \"${env:ProgramFiles(x86)}\\Microsoft\\EdgeWebView\\Application\" | Select-Object -ExpandProperty Name",
+            "Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' | Select-Object -ExpandProperty pv",
+            "'--- processes ---'",
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'dalpdf|msedgewebview2' } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine)\" }",
+            "'--- listening ---'",
+            `Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq ${port} } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) pid=$($_.OwningProcess)" }`,
+            "'--- user data ---'",
+            "Get-ChildItem \"$env:LOCALAPPDATA\\com.dalbear.dalpdf\" -Recurse -Depth 2 | Select-Object -ExpandProperty FullName",
+        ].join('; ');
+        return execFileSync('powershell', ['-NoProfile', '-Command', script], {encoding: 'utf8', timeout: 20000});
+    } catch (error) {
+        return `diagnostics failed: ${error.message}`;
     }
 }
 
@@ -123,6 +143,7 @@ try {
     console.log('DalPDF Windows UI smoke passed');
 } catch (error) {
     console.error(error.stack ?? String(error));
+    console.error(diagnostics());
     process.exitCode = 1;
 } finally {
     try { socket?.close(); } catch {}
