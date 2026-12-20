@@ -85,7 +85,12 @@ jobs:
         run: npm run test:ui
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./tests/windows-installer.ps1 -MakeNsis "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe"
+        run: |
+          # Tauri CLI 버전에 따라 NSIS를 NSIS 또는 NSIS-<버전> 폴더에 내려받습니다.
+          $makensis = Get-ChildItem "$env:LOCALAPPDATA\tauri\NSIS-*\makensis.exe", "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makensis) { throw 'makensis.exe를 찾지 못했습니다.' }
+          ./tests/windows-installer.ps1 -MakeNsis $makensis
       - if: runner.os == 'Windows'
         name: Verify Windows installer contents
         shell: pwsh
