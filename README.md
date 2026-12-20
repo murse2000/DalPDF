@@ -67,7 +67,7 @@ npm run app:build -- --bundles nsis --config src-tauri/tauri.windows.conf.json
 npm run test:ui
 ```
 
-`npm run test:ui`는 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 `tests/encrypted.pdf`의 암호 대화상자·오답 재입력·12페이지 문서 열림을 자동 검증합니다. GitHub Actions의 Windows job에서도 빌드 후 실행합니다.
+`npm run test:ui`는 빌드된 Windows 앱을 WebView2 원격 디버깅으로 실행해 `tests/encrypted.pdf`의 암호 대화상자·오답 재입력·12페이지 문서 열림을 자동 검증합니다. 앱은 `DALPDF_UI_DEBUG_PORT` 환경변수가 숫자로 지정된 경우에만 WebView2 DevTools 포트를 열며 일반 실행에서는 비활성화됩니다. GitHub Actions의 Windows job에서도 빌드 후 실행합니다.
 
 macOS에서 Windows 교차 빌드 시 `cargo-xwin`, Windows x64 Rust 타깃, Homebrew LLVM/LLD/NSIS가 필요합니다.
 

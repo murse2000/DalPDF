@@ -104,6 +104,22 @@ fn main() {
                     .skip(1)
                     .find(|p| p.to_lowercase().ends_with(".pdf")),
             )));
+            // 창 설정은 tauri.conf.json 대신 여기서 만들며, 자동화 테스트가 명시적으로
+            // DALPDF_UI_DEBUG_PORT를 지정한 경우에만 WebView2 DevTools 포트를 엽니다.
+            let mut window = tauri::webview::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("DalPDF")
+            .inner_size(1320., 900.)
+            .min_inner_size(960., 650.)
+            .background_color(tauri::window::Color(11, 16, 32, 255));
+            #[cfg(target_os = "windows")]
+            if let Some(port) = std::env::var("DALPDF_UI_DEBUG_PORT").ok().and_then(|value| value.parse::<u16>().ok()) {
+                window = window.additional_browser_args(&format!("--remote-debugging-port={port}"));
+            }
+            window.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
