@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { errorMessage } from './errors';
 
 type AvailableUpdate = { version: string; notes: string };
 type Hooks = { isBusy: () => boolean; hasUnsaved: () => boolean; setInstalling: (value: boolean) => void; notify: (message: string, error?: boolean) => void };
@@ -41,7 +42,7 @@ export function initializeUpdater(hooks: Hooks) {
                 // 다운로드와 설치 명령은 사용자가 이 버튼을 누른 뒤에만 호출합니다.
                 await invoke('install_update', {version: selected.version});
             } catch (error) {
-                status.textContent = `업데이트하지 못했습니다: ${String(error)}`;
+                status.textContent = `업데이트하지 못했습니다: ${errorMessage(error)}`;
             } finally {
                 unlisten.forEach(stop => stop()); installing = false; hooks.setInstalling(false);
                 install.disabled = later.disabled = false;
@@ -62,7 +63,7 @@ export function initializeUpdater(hooks: Hooks) {
                 if (manual || offered !== available.version && !hooks.isBusy() && !hooks.hasUnsaved()) { offered=available.version; await showConfirmation(); }
             } else if (manual) hooks.notify('현재 최신 버전을 사용하고 있습니다.');
         } catch (error) {
-            if (manual) hooks.notify(`업데이트 확인 실패: ${String(error)}`, true);
+            if (manual) hooks.notify(`업데이트 확인 실패: ${errorMessage(error)}`, true);
         } finally { checking = false; }
     }
     return checkForUpdates;

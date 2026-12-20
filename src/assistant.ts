@@ -2,6 +2,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {open} from '@tauri-apps/plugin-dialog';
 import {exportCard,exportOverview,type OverviewExport} from './assistant-export';
 import {sourcesFor,retrieve,checkedAnswer,checkedCards,validTerms,replaceTerm,type TextPage,type Source,type Answer,type Term,type Change} from './assistant-core';
+import {errorMessage,toError} from './errors';
 
 type Block={page:number;index:number;source:string;text:string;language:string};
 type Correction={page:number;index:number;before:string;after:string};
@@ -14,6 +15,7 @@ type Host={
  select:()=>void;
  evidence:(page:number,quote:string)=>Promise<void>;
  external:(path:string,page:number)=>Promise<void>;
+ askPassword:(path:string,incorrect:boolean)=>Promise<string|null>;
  occupied:()=>boolean;
  controls:()=>void;
  blocks:()=>Block[];
@@ -52,7 +54,7 @@ export function createAssistant(host:Host){
  async function run(work:(job:number)=>Promise<void>){
   if(running||host.occupied()){host.toast('진행 중인 작업을 먼저 완료하거나 취소해 주세요.');return;}
   const job=++epoch;running=true;controls();
-  try{await work(job);}catch(e){if(job===epoch)status(String(e));}
+  try{await work(job);}catch(e){if(job===epoch)status(errorMessage(e));}
   finally{running=false;controls();}
  }
  async function cancel(){
@@ -61,12 +63,12 @@ export function createAssistant(host:Host){
   status('AI 작업을 취소하는 중…');await invoke('cancel_translation');
   status('취소했습니다. 완료된 결과는 유지됩니다.');
  }
- async function allPages(job:number,path?:string):Promise<TextPage[]>{
+ async function allPages(job:number,path?:string,password?:string):Promise<TextPage[]>{
   if(!path&&pages)return pages;
   const identity=host.document();let total=1;const result:TextPage[]=[];
   for(let start=0;start<total;start+=8){
    check(job);status(`문서 읽는 중 · ${start+1}${total>1?` / ${total}`:''}페이지`);
-   const batch=await host.api<{total:number;pages:TextPage[]}>({op:'document_text',path:path??null,start,count:8});
+   const batch=await host.api<{total:number;pages:TextPage[]}>({op:'document_text',path:path??null,password:password??null,start,count:8});
    check(job);if(host.document()!==identity)throw new Error('문서가 변경되었습니다. 다시 시작해 주세요.');
    total=batch.total;result.push(...batch.pages);
   }
@@ -112,7 +114,7 @@ export function createAssistant(host:Host){
   if(!overviewResult?.cards.length||running||exporting||host.occupied())return;
   const snapshot=structuredClone(overviewResult);exporting=true;controls();
   try{if(await exportOverview(snapshot,format))host.toast(`${snapshot.complete?'핵심 안내':'완료된 일부 핵심 안내'}를 저장했습니다.`);}
-  catch(error){status(String(error));}finally{exporting=false;controls();}
+  catch(error){status(errorMessage(error));}finally{exporting=false;controls();}
  }
  async function question(){const query=$<HTMLTextAreaElement>('question-input').value.trim();if(!query)return;await run(async job=>{
   const all=await allPages(job),sources=sourcesFor(all);status('질문의 관련 용어를 찾는 중…');
@@ -137,7 +139,19 @@ export function createAssistant(host:Host){
   const identity=host.document(),path=await open({filters:[{name:'PDF',extensions:['pdf']}],multiple:false});
   if(typeof path!=='string'||host.document()!==identity)return;
   await run(async job=>{
-   const before=await allPages(job),after=await allPages(job,path);check(job);status('두 문서의 텍스트 차이를 찾는 중…');
+   const before=await allPages(job);
+   let after:TextPage[]|undefined,password:string|undefined;
+   for(;;){
+    try{ after=await allPages(job,path,password); break; }
+    catch(error){
+     const failure=toError(error);check(job);
+     if(failure.code!=='password_required'&&failure.code!=='password_incorrect')throw error;
+     const entered=await host.askPassword(path,failure.code==='password_incorrect');check(job);
+     if(entered===null)throw new Error('문서 비교를 취소했습니다.');
+     password=entered;
+    }
+   }
+   if(!after)return;check(job);status('두 문서의 텍스트 차이를 찾는 중…');
    const changes=await new Promise<Change[]>((resolve,reject)=>{
     worker=new Worker(new URL('./compare-worker.ts',import.meta.url),{type:'module'});workerReject=reject;
     worker.onmessage=e=>{worker?.terminate();worker=null;workerReject=null;if(e.data.error)reject(new Error(e.data.error));else resolve(e.data.changes);};
@@ -204,7 +218,7 @@ export function createAssistant(host:Host){
    const selected=Array.from($('term-changes').querySelectorAll<HTMLInputElement>('input:checked')).map(el=>preview[Number(el.dataset.correction)]);
    const blocks=host.blocks();if(selected.some(c=>!blocks.some(b=>b.page===c.page&&b.index===c.index&&b.text===c.before)))throw new Error('번역문이 변경되었습니다. 적용 대상을 다시 확인해 주세요.');
    localStorage.setItem('dalpdf.glossary.v1',JSON.stringify(next));terms=next;host.correct(selected);renderTerms();clearPreview();status(`용어 저장 완료 · ${selected.length}개 문단 교정`);
-  }catch(e){status(String(e));}
+  }catch(e){status(errorMessage(e));}
  }
  async function show(next=tab){await host.show();panel.hidden=false;tab=next;for(const section of panel.querySelectorAll<HTMLElement>('[data-section]'))section.hidden=section.dataset.section!==tab;for(const b of panel.querySelectorAll('[data-tab]'))b.setAttribute('aria-pressed',String((b as HTMLElement).dataset.tab===tab));const selected=host.selection();$('explain-selection').textContent=selected.text?`${selected.page+1}페이지 · ${selected.text.length}자 선택`:'선택한 내용이 없습니다.';controls();}
  $('assistant-close').onclick=()=>{panel.hidden=true;host.hide();};
@@ -215,7 +229,7 @@ export function createAssistant(host:Host){
  $('explain-select').onclick=()=>{panel.hidden=true;host.select();};$('compare-start').onclick=()=>void compare();
  $('term-form').onsubmit=e=>{e.preventDefault();previewTermChanges();};$('term-apply').onclick=applyTerms;
  for(const id of ['term-source','term-target','term-before','term-language'])$(id).addEventListener('input',clearPreview);
- try{terms=validTerms(JSON.parse(localStorage.getItem('dalpdf.glossary.v1')??'[]'));}catch(e){host.toast(String(e));}renderTerms();
+ try{terms=validTerms(JSON.parse(localStorage.getItem('dalpdf.glossary.v1')??'[]'));}catch(e){host.toast(errorMessage(e));}renderTerms();
  return {
   show,explain:async()=>{await show('explain');await explain();},
   get running(){return running||exporting;},

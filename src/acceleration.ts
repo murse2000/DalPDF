@@ -1,4 +1,5 @@
 import {invoke} from '@tauri-apps/api/core';
+import {errorMessage} from './errors';
 
 type Status={windows:boolean;gpu:boolean;busy:boolean;active:string|null};
 
@@ -14,12 +15,12 @@ export function accelerationPanel(panel:HTMLElement){
  }
  async function refresh(){
   if(reading||changing)return;reading=true;
-  try{const value=await invoke<Status>('get_acceleration');if(!changing)render(value);}catch(e){status.textContent=String(e);}finally{reading=false;}
+  try{const value=await invoke<Status>('get_acceleration');if(!changing)render(value);}catch(e){status.textContent=errorMessage(e);}finally{reading=false;}
  }
  select.onchange=async()=>{
   const gpu=select.value==='gpu';changing=true;error='';if(last)render(last);
   try{render(await invoke<Status>('set_acceleration',{gpu}));}
-  catch(e){error=String(e);}
+  catch(e){error=errorMessage(e);}
   finally{changing=false;await refresh();}
  };
  section.ontoggle=()=>{if(section.open)void refresh();};

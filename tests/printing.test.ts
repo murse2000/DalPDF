@@ -23,7 +23,7 @@ test('인쇄 대화상자가 열려 있는 동안 중복 인쇄와 준비 작업
 test('준비 실패와 시스템 인쇄 실패 후에도 앱을 다시 사용할 수 있다',async()=>{
  for(const failure of ['request','print'] as const){
   const {host,action}=setup();host[failure].mockRejectedValue(new Error('인쇄 준비 실패'));
-  await action();expect(host.notify).toHaveBeenCalledWith('Error: 인쇄 준비 실패');expect(host.lock).toHaveBeenLastCalledWith(false);
+  await action();expect(host.notify).toHaveBeenCalledWith('인쇄 준비 실패');expect(host.lock).toHaveBeenLastCalledWith(false);
   if(failure==='request')expect(host.print).not.toHaveBeenCalled();
  }
 });

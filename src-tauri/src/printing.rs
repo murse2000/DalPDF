@@ -22,7 +22,7 @@ pub async fn print_document(app:tauri::AppHandle,request:Request,state:tauri::St
         };
         let (tx,rx)=mpsc::channel();
         sender.send(crate::Job::Pdf(snapshot,tx)).map_err(|_|"PDF 작업기가 종료되었습니다.".to_string())?;
-        rx.recv().map_err(|_|"인쇄 사본 응답을 받지 못했습니다.".to_string())??;
+        rx.recv().map_err(|_|"인쇄 사본 응답을 받지 못했습니다.".to_string())?.map_err(|e|e.to_string())?;
         platform_print(app,sender,path,request.current_page)
     }).await.map_err(|e|e.to_string())?
 }
@@ -36,7 +36,7 @@ fn temporary_pdf()->Result<tempfile::TempPath,String>{
 fn platform_print(app:tauri::AppHandle,sender:mpsc::Sender<crate::Job>,path:PathBuf,_current:usize)->Result<bool,String>{
     let (tx,rx)=mpsc::channel();
     sender.send(crate::Job::PrintPassword(tx)).map_err(|_|"PDF 작업기가 종료되었습니다.".to_string())?;
-    let password=rx.recv().map_err(|_|"인쇄 암호 응답을 받지 못했습니다.".to_string())??;
+    let password=rx.recv().map_err(|_|"인쇄 암호 응답을 받지 못했습니다.".to_string())?.map_err(|e|e.to_string())?;
     let password=password.as_str().map(str::to_string);
     let (tx,rx)=mpsc::channel();
     app.run_on_main_thread(move||{let _=tx.send(crate::printing_macos::print(&path,password.as_deref()));}).map_err(|e|e.to_string())?;
@@ -46,7 +46,7 @@ fn platform_print(app:tauri::AppHandle,sender:mpsc::Sender<crate::Job>,path:Path
 fn platform_print(app:tauri::AppHandle,sender:mpsc::Sender<crate::Job>,path:PathBuf,current:usize)->Result<bool,String>{
     let (tx,rx)=mpsc::channel();
     sender.send(crate::Job::PrintInfo(path.clone(),tx)).map_err(|_|"PDF 작업기가 종료되었습니다.".to_string())?;
-    let info=rx.recv().map_err(|_|"인쇄 페이지 정보를 받지 못했습니다.".to_string())??;
+    let info=rx.recv().map_err(|_|"인쇄 페이지 정보를 받지 못했습니다.".to_string())?.map_err(|e|e.to_string())?;
     let total=info.as_u64().ok_or("인쇄 페이지 수가 올바르지 않습니다.")? as usize;
     let window=app.get_webview_window("main").ok_or("문서 창을 찾지 못했습니다.")?;
     let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;
@@ -55,7 +55,7 @@ fn platform_print(app:tauri::AppHandle,sender:mpsc::Sender<crate::Job>,path:Path
     let Some(settings)=rx.recv().map_err(|_|"인쇄 창 응답을 받지 못했습니다.".to_string())?? else {return Ok(false);};
     let (tx,rx)=mpsc::channel();
     sender.send(crate::Job::Print(path,settings,tx)).map_err(|_|"PDF 작업기가 종료되었습니다.".to_string())?;
-    rx.recv().map_err(|_|"인쇄 응답을 받지 못했습니다.".to_string())??;
+    rx.recv().map_err(|_|"인쇄 응답을 받지 못했습니다.".to_string())?.map_err(|e|e.to_string())?;
     Ok(true)
 }
 #[cfg(not(any(target_os="macos",target_os="windows")))]
@@ -122,7 +122,7 @@ mod tests {
         {
             // 수정 전처럼 대상 파일을 열어 두면 실제 Windows에서 교체가 거부됩니다.
             let locked=tempfile::NamedTempFile::new().unwrap();
-            let error=engine::handle(&pdfium,&mut session,Request::PrintSnapshot{path:locked.path().to_string_lossy().into()}).unwrap_err();
+            let error=engine::handle(&pdfium,&mut session,Request::PrintSnapshot{path:locked.path().to_string_lossy().into()}).unwrap_err().to_string();
             assert!(error.contains("failed to persist temporary file")&&error.contains("os error 5"),"{error}");
         }
         for translated in [false,true]{

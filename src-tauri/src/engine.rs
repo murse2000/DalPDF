@@ -1,27 +1,63 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use pdfium_render::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
+use zeroize::Zeroizing;
 
-type Result<T> = std::result::Result<T, String>;
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+// 프론트엔드가 암호 입력 대화상자와 오류 메시지를 구분할 수 있도록 구조화해 전달합니다.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum ApiError {
+    Message { message: String },
+    PasswordRequired { path: String },
+    PasswordIncorrect { path: String },
 }
 
-// 프론트엔드가 암호 입력 대화상자를 띄울 수 있도록 암호 오류만 구분해 전달합니다.
-pub const PASSWORD_REQUIRED: &str = "PASSWORD_REQUIRED";
-pub const PASSWORD_INCORRECT: &str = "PASSWORD_INCORRECT";
+impl ApiError {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self::Message { message: message.into() }
+    }
+}
 
-fn password_error(password: Option<&str>) -> String {
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message { message } => f.write_str(message),
+            Self::PasswordRequired { .. } => f.write_str("암호가 필요한 PDF입니다."),
+            Self::PasswordIncorrect { .. } => f.write_str("암호가 올바르지 않습니다."),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl From<&str> for ApiError {
+    fn from(message: &str) -> Self {
+        Self::message(message)
+    }
+}
+
+impl From<String> for ApiError {
+    fn from(message: String) -> Self {
+        Self::Message { message }
+    }
+}
+
+type Result<T> = std::result::Result<T, ApiError>;
+fn err(e: impl std::fmt::Display) -> ApiError {
+    ApiError::message(e.to_string())
+}
+
+fn password_error(path: &str, password: Option<&str>) -> ApiError {
     if password.is_some() {
-        PASSWORD_INCORRECT.to_string()
+        ApiError::PasswordIncorrect { path: path.to_string() }
     } else {
-        PASSWORD_REQUIRED.to_string()
+        ApiError::PasswordRequired { path: path.to_string() }
     }
 }
 
@@ -44,7 +80,7 @@ impl Permissions {
         if handle.is_null() {
             let code = unsafe { bindings.FPDF_GetLastError() } as u32;
             return Err(if code == PdfiumInternalError::PasswordError as u32 {
-                password_error(password)
+                password_error(path, password)
             } else {
                 "문서 권한을 읽지 못했습니다.".into()
             });
@@ -98,7 +134,7 @@ impl Permissions {
 fn open_document<'a>(pdfium: &'a Pdfium, path: &str, password: Option<&str>) -> Result<PdfDocument<'a>> {
     pdfium.load_pdf_from_file(path, password).map_err(|e| match e {
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
-            password_error(password)
+            password_error(path, password)
         }
         e => err(e),
     })
@@ -112,7 +148,7 @@ pub enum Request {
         password: Option<String>,
     },
     Info,
-    DocumentText { path: Option<String>, start: i32, count: i32 },
+    DocumentText { path: Option<String>, password: Option<String>, start: i32, count: i32 },
     TranslationBackground {
         page: i32,
         width: i32,
@@ -183,6 +219,8 @@ pub enum Request {
     },
     Merge {
         paths: Vec<String>,
+        #[serde(default)]
+        passwords: Vec<Option<String>>,
     },
     Undo,
     Redo,
@@ -212,7 +250,8 @@ pub struct TranslationPage {
 pub struct Session<'a> {
     pub doc: PdfDocument<'a>,
     path: String,
-    password: Option<String>,
+    // 마지막 Arc가 해제될 때 평문 암호를 0으로 덮어씁니다.
+    password: Option<Arc<Zeroizing<String>>>,
     permissions: Permissions,
     undo: Vec<tempfile::NamedTempFile>,
     redo: Vec<tempfile::NamedTempFile>,
@@ -220,15 +259,19 @@ pub struct Session<'a> {
     backing: Option<tempfile::NamedTempFile>,
 }
 
+fn bind_error(e: PdfiumError) -> ApiError {
+    ApiError::message(format!("PDF 엔진을 불러오지 못했습니다: {e}"))
+}
+
 pub fn bind(path: &Path) -> Result<Pdfium> {
     // 문서 하나를 열 때마다 파일을 두 번 읽지 않도록 권한 조회용 함수 테이블을 한 번만 보관합니다.
-    let _ = RAW_BINDINGS.set(Pdfium::bind_to_library(path).map_err(err)?);
-    Ok(Pdfium::new(Pdfium::bind_to_library(path).map_err(err)?))
+    let _ = RAW_BINDINGS.set(Pdfium::bind_to_library(path).map_err(bind_error)?);
+    Ok(Pdfium::new(Pdfium::bind_to_library(path).map_err(bind_error)?))
 }
 
 impl Session<'_> {
     pub fn password(&self) -> Option<&str> {
-        self.password.as_deref()
+        self.password.as_deref().map(|value| value.as_str())
     }
 }
 
@@ -290,7 +333,7 @@ pub fn page_range(input: &str, count: i32) -> Result<Vec<i32>> {
             a
         };
         if a == 0 || b < a || b > count {
-            return Err(format!("1~{count} 범위의 페이지를 입력하세요."));
+            return Err(format!("1~{count} 범위의 페이지를 입력하세요.").into());
         }
         for p in a..=b {
             if !result.contains(&(p - 1)) {
@@ -314,7 +357,7 @@ fn info(s: &Session) -> Result<Value> {
         .map(|r| json!({"width":r.width().value,"height":r.height().value}))
         .collect();
     Ok(
-        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.permissions.can_modify_document_content()}),
+        json!({"path":s.path,"pages":sizes,"undo":!s.undo.is_empty(),"redo":!s.redo.is_empty(),"revision":s.revision,"editable":s.permissions.can_modify_document_content(),"encrypted":s.password.is_some()}),
     )
 }
 
@@ -347,6 +390,7 @@ pub fn handle<'a>(
             return Err("페이지가 없는 PDF입니다.".into());
         }
         let permissions = Permissions::load(&path, password.as_deref())?;
+        let password = password.map(|value| Arc::new(Zeroizing::new(value)));
         let next = Session {
             doc,
             path,
@@ -362,17 +406,18 @@ pub fn handle<'a>(
         return Ok(result);
     }
     let s = state.as_mut().ok_or("PDF를 먼저 열어 주세요.")?;
-    let password = s.password.clone();
+    // Arc 복제라 요청마다 평문 암호를 새로 할당하지 않습니다.
+    let secret = s.password.clone();
+    let password = secret.as_deref().map(|value| value.as_str());
     match req {
         Request::Info => info(s),
-        Request::DocumentText { path, start, count } => {
-            let external = path.as_deref().map(|p| {
-                open_document(pdfium, p, None).map_err(|e| {
-                    if e == PASSWORD_REQUIRED { "암호가 걸린 PDF는 비교할 수 없습니다.".to_string() } else { e }
-                })
-            }).transpose()?;
+        Request::DocumentText { path, password: file_password, start, count } => {
+            let external = match path.as_deref() {
+                Some(p) => Some(open_document(pdfium, p, file_password.as_deref())?),
+                None => None,
+            };
             let permissions = match path.as_deref() {
-                Some(p) => Permissions::load(p, None)?,
+                Some(p) => Permissions::load(p, file_password.as_deref())?,
                 None => s.permissions,
             };
             let document = external.as_ref().unwrap_or(&s.doc);
@@ -541,11 +586,11 @@ pub fn handle<'a>(
             if target == Path::new(&s.path) || target.canonicalize().ok().zip(Path::new(&s.path).canonicalize().ok()).is_some_and(|(a,b)| a==b) {
                 return Err("인쇄용 사본은 원본과 다른 경로여야 합니다.".into());
             }
-            save_atomic(pdfium, &s.doc, &path, password.as_deref())?;
+            save_atomic(pdfium, &s.doc, &path, password)?;
             Ok(json!({"saved":true}))
         }
         Request::Save { path } => {
-            save_atomic(pdfium, &s.doc, &path, password.as_deref())?;
+            save_atomic(pdfium, &s.doc, &path, password)?;
             s.path = path;
             info(s)
         }
@@ -571,7 +616,7 @@ pub fn handle<'a>(
             let undo = matches!(req, Request::Undo);
             let stack = if undo { &mut s.undo } else { &mut s.redo };
             let file = stack.last().ok_or("되돌릴 작업이 없습니다.")?;
-            let doc = pdfium.load_pdf_from_file(file.path(), password.as_deref()).map_err(err)?;
+            let doc = pdfium.load_pdf_from_file(file.path(), password).map_err(err)?;
             let current = snapshot(&s.doc)?;
             s.doc = doc;
             // 열린 파일을 이력에서 유지해 Windows에서도 수명을 보장합니다.
@@ -589,6 +634,9 @@ pub fn handle<'a>(
         Request::Search { query, start } => {
             if query.trim().is_empty() {
                 return Ok(Value::Null);
+            }
+            if !s.permissions.can_extract_text_and_graphics() {
+                return Err("문서의 텍스트 추출 권한이 없습니다.".into());
             }
             let q = query.to_lowercase();
             let count = s.doc.pages().len();
@@ -626,7 +674,7 @@ pub fn handle<'a>(
                 }
                 Err(e) => {
                     s.doc = pdfium
-                        .load_pdf_from_file(before.path(), password.as_deref())
+                        .load_pdf_from_file(before.path(), password)
                         .map_err(err)?;
                     s.backing = Some(before);
                     Err(e)
@@ -807,7 +855,7 @@ fn save_translation(
                 return Err(format!(
                     "{}페이지의 번역문을 글꼴로 표현하지 못했습니다.",
                     n + 1
-                ));
+                ).into());
             }
         }
         page.regenerate_content().map_err(err)?;
@@ -816,14 +864,14 @@ fn save_translation(
 }
 
 fn mutate(pdfium: &Pdfium, doc: &mut PdfDocument, req: Request) -> Result<()> {
-    if let Request::Merge { paths } = req {
+    if let Request::Merge { paths, passwords } = req {
         if paths.is_empty() {
             return Err("합칠 파일을 선택하세요.".into());
         }
-        for path in paths {
-            let other = open_document(pdfium, &path, None)
-                .map_err(|e| if e == PASSWORD_REQUIRED { "암호가 걸린 PDF는 합칠 수 없습니다.".to_string() } else { e })?;
-            if !Permissions::load(&path, None)?.can_assemble_document() {
+        for (index, path) in paths.iter().enumerate() {
+            let password = passwords.get(index).and_then(|value| value.as_deref());
+            let other = open_document(pdfium, path, password)?;
+            if !Permissions::load(path, password)?.can_assemble_document() {
                 return Err("합칠 문서의 페이지 추출 권한이 없습니다.".into());
             }
             doc.pages_mut().append(&other).map_err(err)?;
@@ -1328,12 +1376,12 @@ mod tests {
         let mut state = None;
         assert_eq!(
             handle(&pdfium, &mut state, Request::Open { path: path.clone(), password: None }).unwrap_err(),
-            PASSWORD_REQUIRED
+            ApiError::PasswordRequired { path: path.clone() }
         );
         assert!(state.is_none());
         assert_eq!(
             handle(&pdfium, &mut state, Request::Open { path: path.clone(), password: Some("wrong".into()) }).unwrap_err(),
-            PASSWORD_INCORRECT
+            ApiError::PasswordIncorrect { path: path.clone() }
         );
         assert!(state.is_none());
 
@@ -1341,6 +1389,7 @@ mod tests {
         let page_count = opened["pages"].as_array().unwrap().len();
         assert!(page_count > 0);
         assert_eq!(opened["editable"], true);
+        assert_eq!(opened["encrypted"], true);
         assert!(handle(&pdfium, &mut state, Request::Render { page: 0, width: 300 }).is_ok());
         assert!(handle(&pdfium, &mut state, Request::PageText { page: 0 }).is_ok());
 
@@ -1356,7 +1405,7 @@ mod tests {
         let mut saved_state = None;
         assert_eq!(
             handle(&pdfium, &mut saved_state, Request::Open { path: output.to_string_lossy().into(), password: None }).unwrap_err(),
-            PASSWORD_REQUIRED
+            ApiError::PasswordRequired { path: output.to_string_lossy().into_owned() }
         );
         handle(&pdfium, &mut saved_state, Request::Open { path: output.to_string_lossy().into(), password: Some("dalpdf-open".into()) }).unwrap();
         handle(&pdfium, &mut state, Request::Undo).unwrap();
@@ -1392,9 +1441,61 @@ mod tests {
         let opened = handle(&pdfium, &mut state, Request::Open { path, password: Some("dalpdf-open".into()) }).unwrap();
         assert_eq!(opened["editable"], false);
         assert!(handle(&pdfium, &mut state, Request::Render { page: 0, width: 300 }).is_ok());
+        assert_eq!(opened["encrypted"], true);
         assert!(handle(&pdfium, &mut state, Request::PageText { page: 0 }).is_err());
+        assert_eq!(
+            handle(&pdfium, &mut state, Request::Search { query: "the".into(), start: 0 }).unwrap_err(),
+            ApiError::message("문서의 텍스트 추출 권한이 없습니다.")
+        );
         assert!(handle(&pdfium, &mut state, Request::AddNote { page: 0, x: 0.2, y: 0.2, text: "메모".into() }).is_err());
         assert!(handle(&pdfium, &mut state, Request::Extract { pages: "1".into(), path: "unused.pdf".into() }).is_err());
+    }
+    #[test]
+    fn encrypted_document_merge_and_compare_request_passwords() {
+        let pdfium = test_pdfium();
+        let encrypted = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/encrypted.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.pdf");
+        fixture(&pdfium, &base, 1);
+        let mut state = None;
+        handle(&pdfium, &mut state, Request::Open { path: base.to_string_lossy().into(), password: None }).unwrap();
+
+        // 암호가 필요한 비교 대상은 파일 경로와 함께 구조화된 오류를 반환합니다.
+        let compare = |password: Option<&str>| Request::DocumentText {
+            path: Some(encrypted.clone()),
+            password: password.map(str::to_string),
+            start: 0,
+            count: 8,
+        };
+        assert_eq!(
+            handle(&pdfium, &mut state, compare(None)).unwrap_err(),
+            ApiError::PasswordRequired { path: encrypted.clone() }
+        );
+        assert_eq!(
+            handle(&pdfium, &mut state, compare(Some("wrong"))).unwrap_err(),
+            ApiError::PasswordIncorrect { path: encrypted.clone() }
+        );
+        let compared = handle(&pdfium, &mut state, compare(Some("dalpdf-open"))).unwrap();
+        assert_eq!(compared["total"], 12);
+        assert_eq!(state.as_ref().unwrap().doc.pages().len(), 1);
+
+        // 병합도 파일별 암호를 전달하면 암호 문서를 합칠 수 있습니다.
+        let merge = |passwords: Vec<Option<String>>| Request::Merge { paths: vec![encrypted.clone()], passwords };
+        assert_eq!(
+            handle(&pdfium, &mut state, merge(Vec::new())).unwrap_err(),
+            ApiError::PasswordRequired { path: encrypted.clone() }
+        );
+        assert_eq!(
+            handle(&pdfium, &mut state, merge(vec![Some("wrong".into())])).unwrap_err(),
+            ApiError::PasswordIncorrect { path: encrypted.clone() }
+        );
+        assert_eq!(state.as_ref().unwrap().doc.pages().len(), 1);
+        let merged = handle(&pdfium, &mut state, merge(vec![Some("dalpdf-open".into())])).unwrap();
+        assert_eq!(merged["pages"].as_array().unwrap().len(), 13);
+        assert_eq!(merged["encrypted"], false);
     }
     #[test]
     fn annotations_save_move_undo_and_rotated_coordinates() {
@@ -1485,17 +1586,17 @@ mod tests {
         )
         .unwrap();
         translation_export_round_trip(&pdfium, state.as_ref().unwrap(), dir.path());
-        let batch = handle(&pdfium, &mut state, Request::DocumentText { path: None, start: 1, count: 8 }).unwrap();
+        let batch = handle(&pdfium, &mut state, Request::DocumentText { path: None, password: None, start: 1, count: 8 }).unwrap();
         assert_eq!(batch["total"], 3);
         assert_eq!(batch["pages"].as_array().unwrap().len(), 2);
         assert!(batch["pages"][0]["text"].as_str().unwrap().contains("original page 2"));
         let other = dir.path().join("compare.pdf");
         fixture(&pdfium, &other, 2);
-        let external = handle(&pdfium, &mut state, Request::DocumentText { path: Some(other.to_string_lossy().into()), start: 0, count: 8 }).unwrap();
+        let external = handle(&pdfium, &mut state, Request::DocumentText { path: Some(other.to_string_lossy().into()), password: None, start: 0, count: 8 }).unwrap();
         assert_eq!(external["total"], 2);
         assert_eq!(state.as_ref().unwrap().doc.pages().len(), 3);
         assert_eq!(state.as_ref().unwrap().path, input.to_string_lossy());
-        assert!(handle(&pdfium, &mut state, Request::DocumentText { path: None, start: -1, count: 8 }).is_err());
+        assert!(handle(&pdfium, &mut state, Request::DocumentText { path: None, password: None, start: -1, count: 8 }).is_err());
 
         let extracted = handle(&pdfium, &mut state, Request::PageText { page: 0 }).unwrap();
         let chars = extracted["chars"].as_array().unwrap();
@@ -1711,6 +1812,7 @@ mod tests {
             &mut state,
             Request::Merge {
                 paths: vec![split.to_string_lossy().into()],
+                passwords: Vec::new(),
             },
         )
         .unwrap();
@@ -1798,8 +1900,6 @@ mod tests {
                 2
             );
         }
-        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/sample.pdf");
-        fixture(&pdfium, &sample, 12);
     }
     #[test]
     #[ignore = "대용량 성능 측정은 release 모드에서 별도로 실행합니다."]

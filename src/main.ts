@@ -17,9 +17,11 @@ import { EditHistory } from './edit-history';
 import { printAction, isPrintShortcut } from './printing';
 import { layoutTranslation, type TranslationLine } from './translation-layout';
 import { textOf, translationText, unitRange, paragraphRanges, rangeBox, type TextChar, type PageText } from './text-selection';
+import { errorMessage, toError } from './errors';
+import { askPassword } from './password-dialog';
 
 type PageSize = { width: number; height: number };
-type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean };
+type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean; encrypted: boolean };
 type Obj = { display: [number,number,number,number]; index: number; kind: string; text: string | null; font: string | null; x: number; y: number; width: number; height: number; pixels: [number, number] | null };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const icon = (name: string) => `<i data-lucide="${name}"></i>`;
@@ -68,11 +70,13 @@ $('app').innerHTML = `
  <footer id="statusbar"><div class="status-left"><button id="check-update">업데이트 확인</button><span id="status">문서를 열어 시작하세요.</span></div><form id="jump-form" aria-label="페이지 이동"><button id="previous-page" type="button" title="이전 페이지" disabled>${icon('chevron-left')}</button><input id="jump" type="number" min="1" value="1" aria-label="이동할 페이지" disabled><span id="count">/ —</span><button id="next-page" type="button" title="다음 페이지" disabled>${icon('chevron-right')}</button></form><span id="page-status">DalPDF · 0.1.5</span></footer>
 </main>
 <div id="toast" role="status"></div><div id="busy" hidden><div class="spinner"></div><span id="busy-label">처리 중…</span></div><div id="drop" hidden>${icon('file-plus-2')}PDF를 놓아 주세요</div>
-<dialog id="split-dialog"><form method="dialog"><h2>PDF 쪼개기</h2><p>새 PDF로 저장할 페이지를 입력하세요.</p><label>페이지 범위<input id="range" placeholder="예: 1-3, 5, 8-10" required></label><small>입력한 순서대로 추출합니다. 원본은 유지됩니다.</small><div class="dialog-actions"><button value="cancel">취소</button><button id="extract" type="button" class="primary">추출하여 저장</button></div></form></dialog>
-<dialog id="password-dialog" class="password-dialog"><form method="dialog"><h2>암호가 걸린 PDF</h2><p class="password-file" id="password-filename"></p><p class="password-hint">이 PDF를 열려면 암호를 입력하세요.</p><label>암호<input id="password-input" type="password" autocomplete="off" required></label><p id="password-error" class="password-error" role="alert" hidden></p><div class="dialog-actions"><button id="password-cancel" type="button">취소</button><button id="password-submit" type="submit" value="ok" class="primary">열기</button></div></form></dialog>`;
+<dialog id="split-dialog"><form method="dialog"><h2>PDF 쪼개기</h2><p>새 PDF로 저장할 페이지를 입력하세요.</p><label>페이지 범위<input id="range" placeholder="예: 1-3, 5, 8-10" required></label><small>입력한 순서대로 추출합니다. 원본은 유지됩니다.</small><div class="dialog-actions"><button value="cancel">취소</button><button id="extract" type="button" class="primary">추출하여 저장</button></div></form></dialog>`;
 createIcons({ icons });
 accelerationPanel(document.getElementById('translation')!);
-const api = <T>(request: Record<string, unknown>): Promise<T> => invoke<T>('pdf', { request });
+const api = async <T>(request: Record<string, unknown>): Promise<T> => {
+ try { return await invoke<T>('pdf', { request }); }
+ catch (error) { throw toError(error); }
+};
 const thumbnails=new Thumbnails($('page-list'),page=>api<string>({op:'render',page,width:120}),go,()=>!drawing&&!scheduled&&!busy&&!$('app').classList.contains('sidebar-collapsed'));
 const annotations=annotationTools({
  api,identity:()=>doc,editable:()=>Boolean(doc?.editable),occupied:()=>busy||translating||assistant.running,
@@ -87,6 +91,7 @@ const assistant=createAssistant({
  select:()=>{translatedView=false;viewControls();void mode(false).then(()=>{translationOpen=true;$('translation').hidden=false;layout();go(current);});},
  evidence:showEvidence,
  external:async(path,page)=>{await pickPDF(path);if(doc?.path===path)go(page);},
+ askPassword:(path,incorrect)=>askPassword(path.split(/[\\/]/).pop()!,incorrect),
  occupied:()=>translating||busy,controls:translationControls,
  blocks:()=>[...translations].flatMap(([page,t])=>t.blocks.map((b,index)=>({page,index,source:textOf(b.chars),text:b.text,language:t.language}))),
  correct:changes=>{if(changes.length)translationRevision++;for(const c of changes){const block=translations.get(c.page)?.blocks[c.index];if(block)block.text=c.after;}setTranslationView(true);$('translation-result').textContent=translations.get(current)?.blocks.map(b=>b.text).join('\n\n')??'';},
@@ -122,23 +127,11 @@ function toast(text: string) { $('toast').textContent = text; $('toast').classLi
 async function task<T>(label: string, work: () => Promise<T>): Promise<T | undefined> {
  if (busy) return;
  busy = true; $('busy').hidden = false; $('busy-label').textContent = label;
- try { return await work(); } catch (e) { toast(String(e)); return undefined; }
+ try { return await work(); } catch (e) { toast(errorMessage(e)); return undefined; }
  finally { busy = false; $('busy').hidden = true; thumbnails.schedule(); }
 }
 async function discard() { return !dirty || await ask('저장하지 않은 변경 사항이 있습니다. 변경 사항을 버리고 다른 문서를 열까요?', { title:'DalPDF', kind:'warning' }); }
-const PASSWORD_REQUIRED='PASSWORD_REQUIRED', PASSWORD_INCORRECT='PASSWORD_INCORRECT';
 let opening=false;
-function askPassword(filename:string, incorrect:boolean):Promise<string|null>{
- const dialog=$<HTMLDialogElement>('password-dialog'), input=$<HTMLInputElement>('password-input'), error=$('password-error');
- $('password-filename').textContent=filename;
- error.textContent=incorrect?'암호가 올바르지 않습니다. 다시 입력해 주세요.':'';
- error.hidden=!incorrect;
- input.value=''; dialog.returnValue='';
- return new Promise(resolve=>{
-  dialog.onclose=()=>{const value=dialog.returnValue==='ok'?input.value:null;input.value='';resolve(value);};
-  dialog.showModal(); input.focus();
- });
-}
 async function showOpenedDocument(result:Doc){
  resetTranslation(); annotations.resetDocument(); editHistory.reset(); doc = result; current = 0; dirty = false; editing = false; selected = null; objectPage = -1; objectRotation = 'None'; cache.clear();
  $('welcome').hidden = true; $('workspace').hidden = false; $('toolbar').hidden = false; $('inspector').hidden = true;
@@ -152,14 +145,15 @@ async function pickPDF(path?: string) {
   if (typeof choice !== 'string') return;
   let password:string|undefined;
   for(;;){
-   let result:Doc|undefined, reason='';
+   let result:Doc|undefined, failure:unknown;
    busy=true; $('busy').hidden=false; $('busy-label').textContent='PDF를 여는 중…';
    try { result = await api<Doc>({op:'open',path:choice,...(password===undefined?{}:{password})}); }
-   catch(e){ reason=String(e); }
+   catch(e){ failure=e; }
    finally { busy=false; $('busy').hidden=true; }
    if(result){ await showOpenedDocument(result); return; }
-   if(reason!==PASSWORD_REQUIRED&&reason!==PASSWORD_INCORRECT){ toast(reason); return; }
-   const entered=await askPassword(choice.split(/[\\/]/).pop()!,reason===PASSWORD_INCORRECT);
+   const error=toError(failure);
+   if(error.code!=='password_required'&&error.code!=='password_incorrect'){ toast(errorMessage(error)); return; }
+   const entered=await askPassword(choice.split(/[\\/]/).pop()!,error.code==='password_incorrect');
    if(entered===null)return;
    password=entered;
   }
@@ -168,7 +162,7 @@ async function pickPDF(path?: string) {
 function update() {
  if (!doc) return;
  $('filename').textContent = doc.path.split(/[\\/]/).pop()! + (dirty ? ' •' : '');
- $('filemeta').textContent = `${doc.pages.length.toLocaleString()}페이지 · ${doc.editable ? '원본 개체 편집 가능' : '읽기 전용'}`;
+ $('filemeta').textContent = `${doc.pages.length.toLocaleString()}페이지 · ${doc.editable ? '원본 개체 편집 가능' : '읽기 전용'}${doc.encrypted ? ' · 암호 유지' : ''}`;
  getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${doc.path.split(/[\\/]/).pop()} — DalPDF`).catch(()=>{});
  for (const id of ['save','print','split','merge','jump']) ($<HTMLButtonElement>(id)).disabled = false;
  $<HTMLButtonElement>('edit').disabled = !doc.editable;
@@ -246,7 +240,7 @@ async function draw() {
    evidenceLayer(n,el);
    const range=visibleRange();if(n<range.first-1||n>range.last+1){schedule();break;}
   }
- }catch(e){toast(String(e));}finally{drawing=false;if(gen!==generation||redraw){redraw=false;schedule();}else thumbnails.schedule();}
+ }catch(e){toast(errorMessage(e));}finally{drawing=false;if(gen!==generation||redraw){redraw=false;schedule();}else thumbnails.schedule();}
 }
 function go(n:number){if(!doc)return;current=Math.max(0,Math.min(doc.pages.length-1,n));$('viewport').scrollTop=offsets[current]-20;pageStatus();schedule();if(editing)void loadObjects();}
 function escapeHTML(s:string){const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
@@ -263,7 +257,7 @@ async function loadObjects() {
   for(const o of objects){const b=document.createElement('button');b.className='object-item';b.textContent=o.kind==='text'?o.text||'텍스트':o.kind==='image'?'이미지':'그룹 개체 (읽기 전용)';b.title=o.font??o.kind;b.disabled=o.kind==='group';b.onclick=()=>select(o);$('object-list').append(b);}
   if(!objects.length)$('object-list').innerHTML+='<p class="hint">직접 편집할 텍스트·이미지 개체가 없습니다. 스캔 문서의 글자는 이미지에 포함되어 있습니다.</p>';
   overlay();
- }catch(e){toast(String(e));}
+ }catch(e){toast(errorMessage(e));}
 }
 function overlay(){
  for(const el of mounted.values())el.querySelector('.object-overlay')?.remove();
@@ -301,14 +295,40 @@ function select(o:Obj,refreshOverlay=true){
  $('apply-bounds').onclick=()=>mutate({op:'transform',page:objectPage,index:o.index,x:number('obj-x'),y:number('obj-y'),width:number('obj-width'),height:number('obj-height')});
  $('delete-object').onclick=()=>mutate({op:'delete',page:objectPage,index:o.index});
 }
+async function applyEditedDocument(updated:Doc,op:string){
+ if(!editHistory.commit(op))resetTranslation();doc=updated;dirty=true;cache.clear();update();const scroll=$('viewport').scrollTop;layout();$('viewport').scrollTop=scroll;await draw();if(editing)await loadObjects();
+}
 async function mutate(request:Record<string,unknown>){
  return await task('PDF 내용을 적용하는 중…',async()=>{
-  const updated=await api<Doc>(request);if(!editHistory.commit(String(request.op)))resetTranslation();doc=updated;dirty=true;cache.clear();update();const scroll=$('viewport').scrollTop;layout();$('viewport').scrollTop=scroll;await draw();if(editing)await loadObjects();return true;
+  const updated=await api<Doc>(request);await applyEditedDocument(updated,String(request.op));return true;
  });
+}
+async function mergePDFs(paths:string[]){
+ if(busy)return;
+ try{
+  const passwords=new Map<string,string>();
+  for(;;){
+   let updated:Doc|undefined, failure:unknown;
+   busy=true;$('busy').hidden=false;$('busy-label').textContent='PDF를 합치는 중…';
+   try{ updated=await api<Doc>({op:'merge',paths,passwords:paths.map(path=>passwords.get(path)??null)}); }
+   catch(e){ failure=e; }
+   finally{ busy=false;$('busy').hidden=true; }
+   if(updated){ await applyEditedDocument(updated,'merge'); return; }
+   const error=toError(failure);
+   if(error.code==='password_required'||error.code==='password_incorrect'){
+    if(!error.path){ toast(error.message); return; }
+    const entered=await askPassword(error.path.split(/[\\/]/).pop()!,error.code==='password_incorrect');
+    if(entered===null)return;
+    passwords.set(error.path,entered);
+    continue;
+   }
+   toast(errorMessage(error));return;
+  }
+ } finally { thumbnails.schedule(); }
 }
 async function chooseImage(index?:number){const path=await open({filters:[{name:'이미지',extensions:['png','jpg','jpeg','webp']}],multiple:false});if(typeof path==='string')await mutate({op:'image',page:current,index:index??null,path});}
 async function mode(value:boolean){annotations.reset();if(value){assistant.close();closeTranslation();translatedView=false;viewControls();}editing=value;selected=null;$('inspector').hidden=!value;update();layout();go(current);if(value)await loadObjects();}
-async function savePDF(){if(!doc)return;const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-편집.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});if(path)await task('PDF를 저장하고 확인하는 중…',async()=>{doc=await api<Doc>({op:'save',path});dirty=false;update();layout();await draw();toast('PDF를 저장했습니다.');});}
+async function savePDF(){if(!doc)return;const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-편집.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});if(path)await task('PDF를 저장하고 확인하는 중…',async()=>{const saved=await api<Doc>({op:'save',path});doc=saved;dirty=false;update();layout();await draw();toast(saved.encrypted?'PDF를 저장했습니다. 원래 암호가 유지됩니다.':'PDF를 저장했습니다.');});}
 $('sidebar-toggle').onclick=()=>{
  const hidden=$('app').classList.toggle('sidebar-collapsed');
  const button=$('sidebar-toggle');
@@ -318,7 +338,6 @@ $('sidebar-toggle').onclick=()=>{
  createIcons({icons});if(!hidden)thumbnails.schedule();
 };
 $('open').onclick=()=>pickPDF();$('welcome-open').onclick=()=>pickPDF();$('read').onclick=()=>mode(false);$('edit').onclick=()=>mode(true);$('close-edit').onclick=()=>mode(false);
-$('password-cancel').onclick=()=>$<HTMLDialogElement>('password-dialog').close('cancel');
 const printDocument=printAction({
  available:()=>Boolean(doc),occupied:()=>busy||translating||assistant.running,
  lock:value=>{busy=value;$('app').inert=value;$('busy').hidden=!value;if(value)$('busy-label').textContent='인쇄 대화상자를 준비하는 중…';else thumbnails.schedule();},
@@ -330,7 +349,7 @@ $('save').onclick=savePDF;$('undo').onclick=()=>mutate({op:'undo'});$('redo').on
 $('add-image').onclick=()=>chooseImage();
 $('split').onclick=()=>{$<HTMLInputElement>('range').value=String(current+1);$<HTMLDialogElement>('split-dialog').showModal();};
 $('extract').onclick=async()=>{if(!doc)return;const pages=$<HTMLInputElement>('range').value;const path=await save({defaultPath:'추출.pdf',filters:[{name:'PDF',extensions:['pdf']}]});if(path){$<HTMLDialogElement>('split-dialog').close();await task('페이지를 추출하는 중…',async()=>{await api({op:'extract',pages,path});toast('선택한 페이지를 새 PDF로 저장했습니다.');});}};
-$('merge').onclick=async()=>{const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});if(Array.isArray(paths)&&paths.length)await mutate({op:'merge',paths});};
+$('merge').onclick=async()=>{const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});if(Array.isArray(paths)&&paths.length)await mergePDFs(paths);};
 $('jump-form').onsubmit=e=>{e.preventDefault();const value=Number($<HTMLInputElement>('jump').value);if(Number.isInteger(value)&&value>0){go(value-1);$<HTMLInputElement>('jump').value=String(current+1);}};
 $('previous-page').onclick=()=>go(current-1);$('next-page').onclick=()=>go(current+1);
 $('search-form').onsubmit=async e=>{e.preventDefault();await task('문서에서 찾는 중…',async()=>{const result=await api<{page:number}|null>({op:'search',query:$<HTMLInputElement>('search').value,start:current+1});if(result)go(result.page);else toast('검색 결과가 없습니다.');});};
@@ -367,7 +386,7 @@ new ResizeObserver(()=>{
 window.addEventListener('keydown',e=>{if(isPrintShortcut(e)){e.preventDefault();void printDocument();return;}if(busy){if(e.metaKey||e.ctrlKey)e.preventDefault();return;}if(e.metaKey||e.ctrlKey){if(e.key==='o'){e.preventDefault();void pickPDF();}if(e.key==='s'){e.preventDefault();void savePDF();}if(e.key==='f'&&doc){e.preventDefault();$('search').focus();}if(e.key==='z'&&doc&&!(e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)){e.preventDefault();void mutate({op:e.shiftKey?'redo':'undo'});}}});
 getCurrentWindow().onDragDropEvent(e=>{if(e.payload.type==='over'||e.payload.type==='enter')$('drop').hidden=false;else $('drop').hidden=true;if(e.payload.type==='drop'){const path=e.payload.paths.find(p=>p.toLowerCase().endsWith('.pdf'));if(path)void pickPDF(path);}});
 getCurrentWindow().onCloseRequested(async e=>{if(busy){e.preventDefault();return;}if(dirty){e.preventDefault();if(await ask('저장하지 않은 변경 사항을 버리고 종료할까요?',{title:'DalPDF',kind:'warning'}))await getCurrentWindow().destroy();}});
-window.addEventListener('unhandledrejection',e=>{e.preventDefault();void message(String(e.reason),{title:'DalPDF',kind:'error'});});
+window.addEventListener('unhandledrejection',e=>{e.preventDefault();void message(errorMessage(e.reason),{title:'DalPDF',kind:'error'});});
 
 async function openPending(){const path=await invoke<string|null>('pending_file');if(path)await pickPDF(path);}
 void listen('open-document',()=>{void openPending();}).then(openPending);
@@ -429,7 +448,7 @@ async function textLayer(page:number,el:HTMLElement,gen:number){
    rememberSelection(page,textOf(data.chars.slice(start,end)),[start,end]);
   };
   el.append(layer);
- }catch(e){if(gen===generation&&translationOpen)$('translation-status').textContent=String(e);}
+ }catch(e){if(gen===generation&&translationOpen)$('translation-status').textContent=errorMessage(e);}
 }
 function rememberSelection(page:number,text:string,range:[number,number]){
  chosenText=text;chosenPage=page;chosenRange=range;
@@ -502,11 +521,11 @@ async function startTranslation(scope:boolean|'all'|'remaining'){
    }catch(e){
     if(job!==translationJob)return;
     if(!entire)throw e;
-    translationErrors.set(page,String(e));failed.push(page+1);$('translation-status').textContent=`${page+1}페이지 번역 실패 · 다음 페이지를 계속합니다. ${String(e)}`;
+    translationErrors.set(page,errorMessage(e));failed.push(page+1);$('translation-status').textContent=`${page+1}페이지 번역 실패 · 다음 페이지를 계속합니다. ${errorMessage(e)}`;
    }
   }
   $('translation-status').textContent=`번역 처리 완료 · ${completed}페이지${skipped?` · 텍스트 없는 ${skipped}페이지는 원문 유지`:''}${failed.length?` · 실패 ${failed.join(', ')}페이지는 기존 내용 유지. 남은 페이지 이어서 번역으로 다시 시도하세요.`:''}`;
- }catch(e){if(job===translationJob)$('translation-status').textContent=translationProgressPrefix+String(e);}
+ }catch(e){if(job===translationJob)$('translation-status').textContent=translationProgressPrefix+errorMessage(e);}
  finally{if(activeTranslationJob===job){translating=false;translationControls();if(job!==translationJob)$('translation-status').textContent=translations.size?'번역을 취소했습니다. 완료된 페이지는 유지됩니다.':'번역을 취소했습니다.';}}
 }
 void listen<{job:number,done:number,total:number,text?:string}>('translation-progress',({payload:p})=>{
@@ -616,7 +635,7 @@ async function saveTranslatedPDF(){
  if(!doc||translating||busy||translations.size===0)return;
  const currentDoc=doc,exportRevision=translationRevision;
  let payload:Awaited<ReturnType<typeof translationPayload>>;
- try{payload=await translationPayload();}catch(error){toast(String(error));return;}
+ try{payload=await translationPayload();}catch(error){toast(errorMessage(error));return;}
  if(doc!==currentDoc||translating)return;
  const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-번역.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});
  if(!path||doc!==currentDoc)return;

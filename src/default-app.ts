@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { errorMessage } from './errors';
 
 const preference = 'dalpdf-default-pdf-do-not-ask';
 type Hooks = { isBusy: () => boolean; notify: (message: string) => void };
@@ -37,7 +38,7 @@ export async function offerDefaultPdfApp(hooks: Hooks): Promise<void> {
                 status.textContent = '기본 앱 설정에서 .pdf를 DalPDF로 선택해 주세요.';
                 window.addEventListener('focus', recheck);
             }
-        } catch (error) { status.textContent = String(error); }
+        } catch (error) { status.textContent = errorMessage(error); }
         finally { setting = false; set.disabled = later.disabled = never.disabled = false; }
     };
 }

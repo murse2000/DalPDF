@@ -15,7 +15,7 @@ use std::sync::{mpsc, Mutex};
 #[cfg(target_os = "macos")]
 use tauri::Emitter;
 use tauri::Manager;
-type Reply = std::result::Result<serde_json::Value, String>;
+type Reply = std::result::Result<serde_json::Value, engine::ApiError>;
 enum Job {
     Pdf(engine::Request,mpsc::Sender<Reply>), Export(assistant_export::Request,mpsc::Sender<Reply>),
     #[cfg(target_os="windows")]
@@ -86,12 +86,12 @@ fn main() {
                     let mut session = None;
                     for job in rx {
                         let (result,reply) = match job {
-                            Job::Pdf(request,reply)=>(match &engine {Ok(pdfium)=>engine::handle(pdfium,&mut session,request),Err(e)=>Err(format!("PDF 엔진을 불러오지 못했습니다: {e}"))},reply),
-                            Job::Export(request,reply)=>(match &engine {Ok(pdfium)=>assistant_export::export(pdfium,request),Err(e)=>Err(format!("PDF 엔진을 불러오지 못했습니다: {e}"))},reply),
+                            Job::Pdf(request,reply)=>(match &engine {Ok(pdfium)=>engine::handle(pdfium,&mut session,request),Err(e)=>Err(e.clone())},reply),
+                            Job::Export(request,reply)=>(match &engine {Ok(pdfium)=>assistant_export::export(pdfium,request).map_err(engine::ApiError::from),Err(e)=>Err(e.clone())},reply),
                             #[cfg(target_os="windows")]
-                            Job::PrintInfo(path,reply)=>(match &engine {Ok(pdfium)=>printing_windows::inspect(pdfium,&path,session.as_ref().and_then(|s|s.password())),Err(e)=>Err(e.clone())},reply),
+                            Job::PrintInfo(path,reply)=>(match &engine {Ok(pdfium)=>printing_windows::inspect(pdfium,&path,session.as_ref().and_then(|s|s.password())).map_err(engine::ApiError::from),Err(e)=>Err(e.clone())},reply),
                             #[cfg(target_os="windows")]
-                            Job::Print(path,settings,reply)=>(match &engine {Ok(pdfium)=>printing_windows::print(pdfium,&path,settings,session.as_ref().and_then(|s|s.password())),Err(e)=>Err(e.clone())},reply),
+                            Job::Print(path,settings,reply)=>(match &engine {Ok(pdfium)=>printing_windows::print(pdfium,&path,settings,session.as_ref().and_then(|s|s.password())).map_err(engine::ApiError::from),Err(e)=>Err(e.clone())},reply),
                             #[cfg(target_os="macos")]
                             Job::PrintPassword(reply)=>(Ok(session.as_ref().and_then(|s|s.password()).map_or(serde_json::Value::Null,|p|serde_json::json!(p))),reply),
                         };
