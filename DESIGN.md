@@ -4,13 +4,13 @@
 
 - 대용량 PDF를 빠르게 열고 페이지를 하나의 이어진 문서처럼 부드럽게 스크롤합니다.
 - PDF 쪼개기와 합치기, 텍스트 편집, 이미지 추가 및 편집을 제공합니다.
-- DalZip과 일관된 브랜드 및 Apple Liquid Glass 방향의 간결한 UI를 사용합니다.
+- DalZip과 일관된 아이콘, 차분한 무채색 배경과 한 줄 도구막대를 사용합니다.
 
 ## 확인한 디자인 근거
 
 DalZip의 실제 아이콘과 스타일을 확인했습니다. 남색 `#0b1020`, 푸른 강조색, 반투명 패널, 크림색 곰과 금색 초승달을 사용합니다. dalbear.com은 조사 환경에서 DNS 조회가 실패해 웹사이트 디자인은 아직 검증하지 못했습니다.
 
-Apple은 표준 SwiftUI/AppKit 구성요소를 통한 Liquid Glass 적용을 안내합니다. 문서 자체의 가독성을 유지하고 도구 모음과 탐색 영역에 유리 표현을 집중하는 방향으로 설계합니다.
+문서에 최대한 넓은 공간을 제공합니다. 탐색 패널과 검색창은 요청 시에만 펼치고, 편집과 AI 작업은 도구 메뉴에 모읍니다.
 
 참고: https://developer.apple.com/documentation/TechnologyOverviews/adopting-liquid-glass
 

@@ -19,3 +19,5 @@ src-tauri/gen/
 tests/*.png
 tests/translation-export-*.pdf
 tests/sample-*.pdf
+
+public/ocr/

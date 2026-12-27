@@ -7,8 +7,9 @@ import {errorMessage,toError} from './errors';
 type Block={page:number;index:number;source:string;text:string;language:string};
 type Correction={page:number;index:number;before:string;after:string};
 type Host={
+ ocr?:(page:number)=>string;
  api:<T>(request:Record<string,unknown>)=>Promise<T>;
- document:()=>{path:string;pages:unknown[];revision:number}|null;
+ document:()=>{encrypted?:boolean;path:string;pages:unknown[];revision:number}|null;
  selection:()=>{page:number;text:string};
  show:()=>Promise<void>;
  hide:()=>void;
@@ -70,10 +71,10 @@ export function createAssistant(host:Host){
    check(job);status(`문서 읽는 중 · ${start+1}${total>1?` / ${total}`:''}페이지`);
    const batch=await host.api<{total:number;pages:TextPage[]}>({op:'document_text',path:path??null,password:password??null,start,count:8});
    check(job);if(host.document()!==identity)throw new Error('문서가 변경되었습니다. 다시 시작해 주세요.');
-   total=batch.total;result.push(...batch.pages);
+   total=batch.total;for(const p of batch.pages)result.push(!path&&!p.text.trim()?{...p,text:host.ocr?.(p.page)??p.text}:p);
   }
   if(!path)pages=result;
-  if(result.every(p=>!p.text.trim()))throw new Error('추출할 텍스트가 없습니다. 스캔 PDF는 지원하지 않습니다.');
+  if(result.every(p=>!p.text.trim()))throw new Error('추출할 텍스트가 없습니다. 문서 도구에서 OCR을 먼저 실행하세요.');
   return result;
  }
  async function ai(kind:string,input:unknown,job:number){check(job);const result=await invoke<unknown>('assist',{kind,input});check(job);return result;}
@@ -112,6 +113,10 @@ export function createAssistant(host:Host){
  });}
  async function saveOverview(format:'pdf'|'md'){
   if(!overviewResult?.cards.length||running||exporting||host.occupied())return;
+  if(host.document()?.encrypted){
+   const {choice}=await import('./copies');
+   if(await choice('핵심 안내는 암호 없이 저장됩니다.',['저장 계속'])!==0)return;
+  }
   const snapshot=structuredClone(overviewResult);exporting=true;controls();
   try{if(await exportOverview(snapshot,format))host.toast(`${snapshot.complete?'핵심 안내':'완료된 일부 핵심 안내'}를 저장했습니다.`);}
   catch(error){status(errorMessage(error));}finally{exporting=false;controls();}

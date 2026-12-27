@@ -1,9 +1,14 @@
+import './style.css';
+import {readerBar,bindMenus} from './shell';
+import './minimal.css';
+import {library,places,remember} from './library';
+import {choice,exportPdf,decode,writeCopy} from './copies';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save, ask, message } from '@tauri-apps/plugin-dialog';
 import { createIcons, icons } from 'lucide';
-import './style.css';
+
 import {createAssistant} from './assistant';
 import {accelerationPanel} from './acceleration';
 import {initializeUpdater} from './updater';
@@ -24,7 +29,7 @@ import { RecoveryManager } from './recovery';
 type PageSize = { width: number; height: number };
 type DocStructure = { bookmarks: number; forms: boolean; signatures: number };
 type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean; encrypted: boolean; structure?: DocStructure };
-type UiTestApi = { mergePDFs: (paths: string[]) => Promise<void>; compareWith: (path: string) => Promise<void> };
+type UiTestApi = { smokeTools:(path:string)=>Promise<string>; mergePDFs: (paths: string[]) => Promise<void>; compareWith: (path: string) => Promise<void> };
 declare global { interface Window { __dalpdfTest?: UiTestApi } }
 type Obj = { display: [number,number,number,number]; index: number; kind: string; text: string | null; font: string | null; x: number; y: number; width: number; height: number; pixels: [number, number] | null };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -42,6 +47,8 @@ let chosenText='', chosenPage=-1, chosenRange:[number,number]=[0,0], translatedV
 type TranslationBlock={chars:TextChar[];text:string};
 let translationRevision=0,savedTranslationRevision=0;
 const translations=new Map<number,{wholePage:boolean;language:string;blocks:TranslationBlock[]}>();
+const recognized=new Map<number,PageText>();
+const translationCache=new Map<string,string[]>();
 const textCache=new Map<number,PageText>();
 const skippedTranslationPages=new Set<number>();
 const translationErrors=new Map<number,string>();
@@ -53,36 +60,23 @@ let translationFont='gothic',translationSize=12,translationAutoSize=true;
 
 
 $('app').innerHTML = `
-<aside id="sidebar" class="sidebar">
- <div class="brand"><img src="/dalpdf-icon.png" alt="DalPDF 아이콘"><div>DalPDF<small>BY DALBEAR</small></div></div>
- ${tool('open', 'folder-open', 'PDF 열기', 'class="primary"')}
- <div class="side-label">작업 공간</div>
- ${tool('read', 'book-open', '문서 읽기', 'class="nav active"')}
- ${tool('edit', 'mouse-pointer-2', '내용 편집', 'class="nav" disabled')}
- <div class="side-label">페이지 도구</div>
- ${tool('split', 'scissors', 'PDF 쪼개기', 'class="nav" disabled')}
- ${tool('merge', 'combine', 'PDF 합치기', 'class="nav" disabled')}
- ${tool('add-blank-page', 'file-plus-2', '빈 페이지 추가', 'class="nav" disabled')}
- <div class="side-label">페이지 관리</div>
- <div id="page-list" aria-label="문서 페이지 관리"></div>
-
-</aside>
-<main>
- <header>${tool('sidebar-toggle','panel-left-close','사이드바 숨기기','class="icon-only" aria-expanded="true" aria-controls="sidebar"')}<div class="document-name"><span id="filename"></span><small id="filemeta"></small></div><div class="header-actions">${tool('undo','undo-2','실행 취소','disabled class="icon-only"')}${tool('redo','redo-2','다시 실행','disabled class="icon-only"')}${tool('save','save','다른 이름으로 저장','disabled class="save"')}${tool('print','printer','인쇄','disabled class="icon-only"')}</div></header>
- <section id="welcome"><div class="eyebrow">A LITTLE BEAR. A BETTER WORKFLOW.</div><h1>문서를 읽고,<br><em>생각을 이어가세요.</em></h1><p>가볍게 펼치고, 필요한 만큼 편집하세요.<br>PDF를 위한 조용하고 편안한 작업 공간.</p><img class="hero" src="/dalpdf-icon.png" alt="달베어 PDF"><button id="welcome-open" class="primary">${icon('plus')} PDF 열기</button><small>또는 PDF 파일을 이곳에 놓아 주세요</small><div class="features"><article>${icon('scroll-text')}<strong>자연스러운 읽기</strong><span>페이지를 이어 보는 연속 스크롤</span></article><article>${icon('text-cursor-input')}<strong>원본 내용 편집</strong><span>텍스트와 이미지 개체 수정</span></article><article>${icon('layers-2')}<strong>간편한 페이지 정리</strong><span>필요한 부분만 쪼개고 합치기</span></article></div></section>
- <div id="toolbar" hidden><form id="search-form">${icon('search')}<input id="search" placeholder="문서에서 찾기" aria-label="문서에서 찾기"><button title="다음 검색 결과">${icon('arrow-down')}</button></form><div class="zoom">${tool('zoom-out','minus','축소','class="icon-only"')}<button id="zoom-value">100%</button>${tool('zoom-in','plus','확대','class="icon-only"')}${tool('fit','scan','너비 맞춤','class="icon-only"')}</div>${tool('highlight','highlighter','형광펜','aria-pressed="false"')}${tool('add-note','sticky-note','메모','aria-pressed="false"')}${tool('translate-panel','languages','번역')}${tool('assistant-panel','sparkles','문서 도우미')}<div id="translation-views" hidden><button id="show-original" aria-pressed="true">원문 보기</button><button id="show-translated" aria-pressed="false">번역문 보기</button></div><span id="mode-label">연속 스크롤</span></div>
+${readerBar(icon,tool)}
  <div id="workspace" hidden><div id="viewport" tabindex="0" aria-label="PDF 문서"><div id="pages"></div></div><aside id="inspector" hidden><div class="inspector-head"><strong>내용 편집</strong>${tool('close-edit','x','편집 닫기','class="icon-only"')}</div><p class="hint">문서의 텍스트나 이미지를 선택하세요.</p>${tool('add-image','image-plus','이미지 추가')}<div id="object-list"></div><div id="properties"></div></aside><aside id="translation" hidden><div class="inspector-head"><strong>기기 내 번역</strong>${tool('close-translation','x','번역 닫기','class="icon-only"')}</div><p class="hint">문서에서 드래그하거나 문장·문단을 눌러 선택하세요.</p><label>선택 단위<select id="selection-unit"><option value="drag">드래그</option><option value="sentence">문장</option><option value="paragraph">문단</option></select></label><label>번역 언어<select id="translation-language"><option>한국어</option><option>English</option><option>日本語</option><option>简体中文</option></select></label>${tool('translate-selected','text-select','선택 내용 번역','disabled')}${tool('explain-selected','sparkles','선택 내용 쉽게 설명','disabled')}${tool('open-glossary','book-a','번역 용어집·교정')}${tool('translate-page','languages','현재 페이지 번역')}${tool('translate-document','files','문서 전체 번역')}${tool('translate-remaining','play','남은 페이지 이어서 번역','hidden')}${tool('save-translation','download','번역 PDF 저장','disabled')}<details id="translation-typography"><summary>번역문 글꼴·크기</summary><label>글꼴<select id="translation-font"><option value="gothic">Noto Sans KR · 고딕체</option><option value="serif">Noto Serif KR · 명조체</option></select></label><label>글자 크기<select id="translation-size-mode"><option value="auto">문단에 자동 맞춤</option><option value="manual">직접 지정</option></select></label><label>크기 (pt)<input id="translation-font-size" type="number" min="6" max="72" step="1" value="12" disabled></label></details><p id="translation-source-label" class="hint">선택한 내용이 없습니다.</p><details><summary>번역 원문</summary><pre id="translation-source"></pre></details><p id="translation-status" role="status"></p><button id="cancel-translation" hidden>번역 취소</button><details id="translation-errors" hidden><summary>번역하지 못한 페이지</summary><pre id="translation-error-list"></pre></details><pre id="translation-result" aria-label="번역 결과"></pre></aside></div>
- <footer id="statusbar"><div class="status-left"><button id="check-update">업데이트 확인</button><span id="status">문서를 열어 시작하세요.</span></div><form id="jump-form" aria-label="페이지 이동"><button id="previous-page" type="button" title="이전 페이지" disabled>${icon('chevron-left')}</button><input id="jump" type="number" min="1" value="1" aria-label="이동할 페이지" disabled><span id="count">/ —</span><button id="next-page" type="button" title="다음 페이지" disabled>${icon('chevron-right')}</button></form><span id="page-status">DalPDF · 0.1.7</span></footer>
+ <footer id="statusbar"><span id="status"></span><small id="recovery-status" role="status"></small><span id="page-status"></span></footer>
 </main>
 <div id="toast" role="status"></div><div id="busy" hidden><div class="spinner"></div><span id="busy-label">처리 중…</span></div><div id="drop" hidden>${icon('file-plus-2')}PDF를 놓아 주세요</div>
 <dialog id="split-dialog"><form method="dialog"><h2>PDF 쪼개기</h2><p>새 PDF로 저장할 페이지를 입력하세요.</p><label>페이지 범위<input id="range" placeholder="예: 1-3, 5, 8-10" required></label><small>입력한 순서대로 추출합니다. 원본은 유지됩니다.</small><div class="dialog-actions"><button value="cancel">취소</button><button id="extract" type="button" class="primary">추출하여 저장</button></div></form></dialog>`;
+$('app').classList.add('sidebar-collapsed');
+bindMenus();
+$('welcome-recent').onclick=()=>document.querySelector<HTMLButtonElement>('.header-actions button')?.click();
+$('zoom-value').onclick=()=>{fit=false;zoom=1;layout();go(current)};
 createIcons({ icons });
 accelerationPanel(document.getElementById('translation')!);
 const api = async <T>(request: Record<string, unknown>): Promise<T> => {
  try { return await invoke<T>('pdf', { request }); }
  catch (error) { throw toError(error); }
 };
-const recovery = new RecoveryManager(api);
+const recovery = new RecoveryManager(api,1200,text=>{ $('recovery-status').textContent=text;if(text.includes('실패'))toast(text); });
 const thumbnails=new Thumbnails($('page-list'),page=>api<string>({op:'render',page,width:120}),go,()=>!drawing&&!scheduled&&!busy&&!$('app').classList.contains('sidebar-collapsed'),{
  rotate:(page,clockwise)=>mutate({op:'rotate_page',page,clockwise}),
  move:async(from,to)=>{if(await confirmPageRebuild('이동'))await mutate({op:'move_page',from,to});},
@@ -95,7 +89,7 @@ const annotations=annotationTools({
  selection:async()=>{if(translatedView||chosenPage<0||!chosenText.trim()||window.getSelection()?.isCollapsed)return null;const page=chosenPage,data=await pageText(page);return {page,chars:data.chars.slice(...chosenRange)};},toast,
 });
 const assistant=createAssistant({
- api,document:()=>doc,selection:()=>({page:chosenPage,text:chosenText}),
+ ocr:page=>textOf(recognized.get(page)?.chars??[]),api,document:()=>doc,selection:()=>({page:chosenPage,text:chosenText}),
  show:async()=>{annotations.reset();if(editing)await mode(false);closeTranslation();layout();go(current);},
  hide:()=>{layout();go(current);},
  select:()=>{translatedView=false;viewControls();void mode(false).then(()=>{translationOpen=true;$('translation').hidden=false;layout();go(current);});},
@@ -108,6 +102,7 @@ const assistant=createAssistant({
  toast,
 });
 const checkForUpdates=initializeUpdater({isBusy:()=>busy||translating||assistant.running,hasUnsaved:()=>dirty||translationRevision!==savedTranslationRevision,setInstalling:value=>{busy=value;$('app').inert=value;},notify:message=>toast(message)});
+$('check-update').title='DalPDF · 0.3.0';
 $('check-update').onclick=()=>void checkForUpdates(true);
 window.setTimeout(()=>void checkForUpdates().then(()=>offerDefaultPdfApp({isBusy:()=>busy||translating||assistant.running,notify:toast})),5000);
 window.setInterval(()=>void checkForUpdates(),6*60*60*1000);
@@ -140,11 +135,12 @@ async function task<T>(label: string, work: () => Promise<T>): Promise<T | undef
  try { return await work(); } catch (e) { toast(errorMessage(e)); return undefined; }
  finally { busy = false; $('busy').hidden = true; thumbnails.schedule(); }
 }
-async function discard() {
- if (!dirty) return true;
- if (!await ask('저장하지 않은 변경 사항이 있습니다. 변경 사항을 버리고 다른 문서를 열까요?', { title:'DalPDF', kind:'warning' })) return false;
- await recovery.clear();
- return true;
+async function discard(){
+ if(translationRevision!==savedTranslationRevision&&!await ask('저장하지 않은 번역을 버릴까요?'))return false;
+ if(!dirty)return true;
+ const action=await choice('변경 사항을 저장할까요?',['저장','저장 안 함']);
+ if(action===0)return savePDF();
+ return action===1;
 }
 function structureLabels(structure = doc?.structure): string[] {
  const labels: string[] = [];
@@ -154,25 +150,28 @@ function structureLabels(structure = doc?.structure): string[] {
  if (structure.bookmarks > 0) labels.push(`책갈피 ${structure.bookmarks}개`);
  return labels;
 }
-// 페이지 재구성은 새 PDF에 페이지를 복사하므로 문서 수준 구조가 유지되지 않을 수 있어 먼저 확인합니다.
+// 페이지 변경으로 대상 링크나 서명 유효성이 달라질 수 있습니다.
 async function confirmPageRebuild(action: string): Promise<boolean> {
  const labels = structureLabels();
  if (!labels.length) return true;
- return await ask(`이 문서에는 문서 구조(${labels.join(', ')})가 있습니다. 페이지를 ${action}하면 새 PDF로 재구성되어 디지털 서명·양식·책갈피 등이 유지되지 않을 수 있습니다. 계속할까요?`, { title:'DalPDF', kind:'warning' });
+ return await ask(`이 문서에는 문서 구조(${labels.join(', ')})가 있습니다. 페이지를 ${action}하면 디지털 서명이 무효가 되거나 양식·책갈피의 연결이 달라질 수 있습니다. 계속할까요?`, { title:'DalPDF', kind:'warning' });
 }
+const selectTab=library(path=>void pickPDF(path));
 let opening=false;
 async function showOpenedDocument(result:Doc){
+ const last=places().find(p=>p.path===result.path)?.page??0;
+ selectTab(result.path);
  recovery.cancel();
  resetTranslation(); annotations.resetDocument(); editHistory.reset(); doc = result; current = 0; dirty = false; editing = false; selected = null; objectPage = -1; objectRotation = 'None'; cache.clear();
  $('welcome').hidden = true; $('workspace').hidden = false; $('toolbar').hidden = false; $('inspector').hidden = true;
- $('viewport').scrollTop = 0; update(); layout(); await draw();
+ $('viewport').scrollTop = 0; update(); layout(); if(last)go(last);await draw();
 }
 async function pickPDF(path?: string) {
- if (busy || opening || !await discard()) return;
+ if (busy || opening || translating || assistant.running) return;
  opening=true;
  try {
   const choice = path ?? await open({ filters:[{name:'PDF',extensions:['pdf']}],multiple:false });
-  if (typeof choice !== 'string') return;
+  if (typeof choice !== 'string'||!await discard()) return;
   let password:string|undefined;
   for(;;){
    let result:Doc|undefined, failure:unknown;
@@ -180,7 +179,7 @@ async function pickPDF(path?: string) {
    try { result = await api<Doc>({op:'open',path:choice,...(password===undefined?{}:{password})}); }
    catch(e){ failure=e; }
    finally { busy=false; $('busy').hidden=true; }
-   if(result){ await showOpenedDocument(result); return; }
+   if(result){ await recovery.clear();$('recovery-status').textContent='';await showOpenedDocument(result); return; }
    const error=toError(failure);
    if(error.code!=='password_required'&&error.code!=='password_incorrect'){ toast(errorMessage(error)); return; }
    const entered=await askPassword(choice.split(/[\\/]/).pop()!,error.code==='password_incorrect');
@@ -195,7 +194,7 @@ function update() {
  const structure = structureLabels();
  $('filemeta').textContent = `${doc.pages.length.toLocaleString()}페이지 · ${doc.editable ? '원본 개체 편집 가능' : '읽기 전용'}${doc.encrypted ? ' · 암호 유지' : ''}${structure.length ? ` · ${structure.join(' · ')}` : ''}`;
  getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${doc.path.split(/[\\/]/).pop()} — DalPDF`).catch(()=>{});
- for (const id of ['save','print','split','merge','jump']) ($<HTMLButtonElement>(id)).disabled = false;
+ for (const id of ['save','print','split','merge','jump','work-tools']) ($<HTMLButtonElement>(id)).disabled = false;
  $<HTMLButtonElement>('add-blank-page').disabled = !doc.editable;
  $<HTMLButtonElement>('edit').disabled = !doc.editable;
  $<HTMLButtonElement>('highlight').disabled=!doc.editable;$<HTMLButtonElement>('add-note').disabled=!doc.editable;
@@ -203,7 +202,7 @@ function update() {
  $('count').textContent = `/ ${doc.pages.length}`; $<HTMLInputElement>('jump').max = String(doc.pages.length);
  $('edit').classList.toggle('active',editing); $('read').classList.toggle('active',!editing);
  $('mode-label').textContent = editing ? '개체 선택 · 원본 편집' : '연속 스크롤';
- $('status').textContent = dirty ? '변경 사항이 있습니다. 저장하면 PDF 원본 개체에 반영됩니다.' : '';
+ $('status').textContent = dirty ? '저장하지 않은 변경 사항' : '';
  pageStatus();
 }
 function pageStatus() {
@@ -212,7 +211,7 @@ function pageStatus() {
  $<HTMLButtonElement>('previous-page').disabled=current===0;$<HTMLButtonElement>('next-page').disabled=current===doc.pages.length-1;
  $('page-status').textContent='';
  if(widths[current])$('zoom-value').textContent=`${Math.round(widths[current]/doc.pages[current].width*100)}%`;
- thumbnails.update(doc,current);
+ remember(doc.path,current);thumbnails.update(doc,current);
 }
 function layout(preserve=false) {
  if (!doc) return;
@@ -262,7 +261,7 @@ async function draw() {
     await img.decode();
     if(gen!==generation)break;
     if(translatedView&&translations.has(n))await translatedLayer(n,surface,img,width,gen);
-    else if(translationOpen||annotations.mode==='highlight')await textLayer(n,surface,gen);
+    else if(translationOpen||annotations.mode==='highlight'||(recognized.has(n)&&!editing))await textLayer(n,surface,gen);
     if(!editing&&!translatedView)await annotations.layer(n,surface,()=>gen===generation);
     await img.decode();
     if(gen!==generation)break;
@@ -334,12 +333,14 @@ async function applyEditedDocument(updated:Doc,op:string){
  update();const scroll=$('viewport').scrollTop;layout();$('viewport').scrollTop=scroll;await draw();if(editing)await loadObjects();
 }
 async function mutate(request:Record<string,unknown>){
+ if(!['move_page','delete_page','insert_blank_page'].includes(String(request.op))&&doc?.structure?.signatures&&!dirty&&!await ask('편집 시 디지털 서명이 무효가 될 수 있습니다. 계속할까요?'))return;
  return await task('PDF 내용을 적용하는 중…',async()=>{
   const updated=await api<Doc>(request);await applyEditedDocument(updated,String(request.op));return true;
  });
 }
 async function mergePDFs(paths:string[]){
  if(busy)return;
+ if(doc?.structure?.signatures&&!await ask('병합 시 디지털 서명이 무효가 될 수 있습니다. 계속할까요?'))return;
  try{
   const passwords=new Map<string,string>();
   for(;;){
@@ -363,12 +364,22 @@ async function mergePDFs(paths:string[]){
 }
 async function chooseImage(index?:number){const path=await open({filters:[{name:'이미지',extensions:['png','jpg','jpeg','webp']}],multiple:false});if(typeof path==='string')await mutate({op:'image',page:current,index:index??null,path});}
 async function mode(value:boolean){annotations.reset();if(value){assistant.close();closeTranslation();translatedView=false;viewControls();}editing=value;selected=null;$('inspector').hidden=!value;update();layout();go(current);if(value)await loadObjects();}
-async function savePDF(){if(!doc)return;const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-편집.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});if(path)await task('PDF를 저장하고 확인하는 중…',async()=>{const saved=await api<Doc>({op:'save',path});doc=saved;dirty=false;await recovery.clear();update();layout();await draw();toast(saved.encrypted?'PDF를 저장했습니다. 원래 암호가 유지됩니다.':'PDF를 저장했습니다.');});}
+async function savePDF(asCopy=false){
+ if(!doc||busy)return false;
+ if(doc.structure?.signatures)asCopy=true;
+ const path=asCopy?await save({defaultPath:doc.path.replace(/\.pdf$/i,'-편집.pdf'),filters:[{name:'PDF',extensions:['pdf']}]}):doc.path;
+ if(!path)return false;
+ if(doc.structure?.signatures&&path.toLowerCase()===doc.path.toLowerCase()){toast('서명 원본과 다른 이름으로 저장하세요.');return false;}
+ return !!await task('PDF를 저장하고 확인하는 중…',async()=>{
+  doc=await api<Doc>({op:'save',path});selectTab(path);dirty=false;await recovery.clear();$('recovery-status').textContent='';
+  update();layout();await draw();toast(doc.encrypted?'원래 암호를 유지해 저장했습니다.':'저장했습니다.');return true;
+ });
+}
 $('sidebar-toggle').onclick=()=>{
  const hidden=$('app').classList.toggle('sidebar-collapsed');
  const button=$('sidebar-toggle');
  const label=hidden?'사이드바 펼치기':'사이드바 숨기기';
- button.setAttribute('aria-expanded',String(!hidden));button.title=label;
+ button.setAttribute('aria-expanded',String(!hidden));button.title=label;button.ariaLabel=label;
  button.innerHTML=icon(hidden?'panel-left-open':'panel-left-close')+`<span>${label}</span>`;
  createIcons({icons});if(!hidden)thumbnails.schedule();
 };
@@ -380,15 +391,21 @@ const printDocument=printAction({
  print:request=>invoke<boolean>('print_document',{request}),notify:toast,
 });
 $('print').onclick=printDocument;
-$('save').onclick=savePDF;$('undo').onclick=()=>mutate({op:'undo'});$('redo').onclick=()=>mutate({op:'redo'});
+$('save').onclick=()=>savePDF(true);$('undo').onclick=()=>mutate({op:'undo'});$('redo').onclick=()=>mutate({op:'redo'});
 $('add-image').onclick=()=>chooseImage();
 $('split').onclick=()=>{$<HTMLInputElement>('range').value=String(current+1);$<HTMLDialogElement>('split-dialog').showModal();};
-$('extract').onclick=async()=>{if(!doc)return;const pages=$<HTMLInputElement>('range').value;const path=await save({defaultPath:'추출.pdf',filters:[{name:'PDF',extensions:['pdf']}]});if(path){$<HTMLDialogElement>('split-dialog').close();await task('페이지를 추출하는 중…',async()=>{await api({op:'extract',pages,path});toast('선택한 페이지를 새 PDF로 저장했습니다.');});}};
+$('extract').onclick=async()=>{if(!doc)return;const pages=$<HTMLInputElement>('range').value;const path=await save({defaultPath:'추출.pdf',filters:[{name:'PDF',extensions:['pdf']}]});if(path){$<HTMLDialogElement>('split-dialog').close();await task('페이지를 추출하는 중…',async()=>{if(!await exportPdf({op:'extract',pages,path},!!doc?.encrypted))return;toast('선택한 페이지를 새 PDF로 저장했습니다.');});}};
 $('merge').onclick=async()=>{const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});if(Array.isArray(paths)&&paths.length)await mergePDFs(paths);};
 $('add-blank-page').onclick=async()=>{if(doc?.editable&&await confirmPageRebuild('추가'))void mutate({op:'insert_blank_page',index:current+1});};
 $('jump-form').onsubmit=e=>{e.preventDefault();const value=Number($<HTMLInputElement>('jump').value);if(Number.isInteger(value)&&value>0){go(value-1);$<HTMLInputElement>('jump').value=String(current+1);}};
 $('previous-page').onclick=()=>go(current-1);$('next-page').onclick=()=>go(current+1);
-$('search-form').onsubmit=async e=>{e.preventDefault();await task('문서에서 찾는 중…',async()=>{const result=await api<{page:number}|null>({op:'search',query:$<HTMLInputElement>('search').value,start:current+1});if(result)go(result.page);else toast('검색 결과가 없습니다.');});};
+$('search-form').onsubmit=async e=>{e.preventDefault();await task('문서에서 찾는 중…',async()=>{if(!doc)return;
+ const q=$<HTMLInputElement>('search').value.trim().toLowerCase();if(!q)return;
+ const result=await api<{page:number}|null>({op:'search',query:q,start:current+1});
+ const candidates=[...recognized].filter(([,d])=>textOf(d.chars).toLowerCase().includes(q)).map(([p])=>p);
+ if(result)candidates.push(result.page);
+ const count=doc.pages.length,distance=(p:number)=>(p-current-1+count)%count;
+ if(candidates.length)go(candidates.sort((a,b)=>distance(a)-distance(b))[0]);else toast('검색 결과가 없습니다.');});};
 function scale(delta:number){if(!doc)return;const viewport=$('viewport');zoomAt(Math.max(.25,Math.min(3,widths[current]/doc.pages[current].width+delta)),viewport.clientWidth/2,viewport.clientHeight/2);}
 $('zoom-in').onclick=()=>scale(.15);$('zoom-out').onclick=()=>scale(-.15);$('fit').onclick=()=>{fit=true;layout(true);go(current);};
 $('viewport').onscroll=schedule;
@@ -419,9 +436,17 @@ new ResizeObserver(()=>{
  const relative=($('viewport').scrollTop-offsets[current])/heights[current];
  layout(true);$('viewport').scrollTop=offsets[current]+relative*heights[current];schedule();
 }).observe($('viewport'));
-window.addEventListener('keydown',e=>{if(isPrintShortcut(e)){e.preventDefault();void printDocument();return;}if(busy){if(e.metaKey||e.ctrlKey)e.preventDefault();return;}if(e.metaKey||e.ctrlKey){if(e.key==='o'){e.preventDefault();void pickPDF();}if(e.key==='s'){e.preventDefault();void savePDF();}if(e.key==='f'&&doc){e.preventDefault();$('search').focus();}if(e.key==='z'&&doc&&!(e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)){e.preventDefault();void mutate({op:e.shiftKey?'redo':'undo'});}}});
+window.addEventListener('keydown',e=>{if(document.querySelector('dialog[open]'))return;if(isPrintShortcut(e)){e.preventDefault();void printDocument();return;}if(busy){if(e.metaKey||e.ctrlKey)e.preventDefault();return;}if(e.metaKey||e.ctrlKey){if(e.key==='Tab'){
+ const tabs=[...document.querySelectorAll<HTMLButtonElement>('#doc-tabs button[aria-current]')];
+ if(tabs.length>1){e.preventDefault();const i=tabs.findIndex(b=>b.ariaCurrent==='true');tabs[(i+tabs.length+(e.shiftKey?-1:1))%tabs.length].click();}
+ }if(e.key==='o'){e.preventDefault();void pickPDF();}if(e.key.toLowerCase()==='s'){e.preventDefault();void savePDF(e.shiftKey);}if(e.key==='f'&&doc){e.preventDefault();if($('find-menu').hidden)$('find').click();$<HTMLInputElement>('search').select();}if(e.key==='z'&&doc&&!(e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)){e.preventDefault();void mutate({op:e.shiftKey?'redo':'undo'});}}});
 getCurrentWindow().onDragDropEvent(e=>{if(e.payload.type==='over'||e.payload.type==='enter')$('drop').hidden=false;else $('drop').hidden=true;if(e.payload.type==='drop'){const path=e.payload.paths.find(p=>p.toLowerCase().endsWith('.pdf'));if(path)void pickPDF(path);}});
-getCurrentWindow().onCloseRequested(async e=>{if(busy){e.preventDefault();return;}if(dirty){e.preventDefault();if(await ask('저장하지 않은 변경 사항을 버리고 종료할까요?',{title:'DalPDF',kind:'warning'})){await recovery.clear();await getCurrentWindow().destroy();}}});
+getCurrentWindow().onCloseRequested(async e=>{
+ if(busy||opening){e.preventDefault();return;}
+ if(dirty||translationRevision!==savedTranslationRevision){
+  e.preventDefault();if(await discard()){await recovery.clear();await getCurrentWindow().destroy();}
+ }
+});
 window.addEventListener('unhandledrejection',e=>{e.preventDefault();void message(errorMessage(e.reason),{title:'DalPDF',kind:'error'});});
 
 async function openPending(){const path=await invoke<string|null>('pending_file');if(path)await pickPDF(path);}
@@ -440,7 +465,7 @@ async function restoreRecovery(){
   const error=toError(failure);
   if(error.code!=='password_required'&&error.code!=='password_incorrect'){await recovery.clear();toast(errorMessage(error));return false;}
   const entered=await askPassword(name,error.code==='password_incorrect');
-  if(entered===null){await recovery.clear();return false;}
+  if(entered===null){toast('복구본을 유지했습니다.');return true;}
   password=entered;
  }
 }
@@ -450,13 +475,35 @@ void recoveryReady.then(async()=>{if(!await restoreRecovery())await openPending(
 // ui-smoke 테스트 빌드에서만 WebView2 자동화용 테스트 API를 노출합니다.
 void invoke<boolean>('ui_test_enabled').then(enabled=>{
  if(enabled)window.__dalpdfTest={
+  smokeTools:async path=>{
+   const {recognize}=await import('./recognition');
+   const {flatten,mark,canvasFor}=await import('./output');
+   const canvas=document.createElement('canvas');canvas.width=900;canvas.height=240;
+   const c=canvas.getContext('2d')!;c.fillStyle='white';c.fillRect(0,0,900,240);c.fillStyle='black';c.font='bold 90px Arial';c.fillText('HELLO WORLD',45,150);
+   const source={current:0,pages:[{width:450,height:120}],render:async()=>canvas.toDataURL(),text:async()=>({chars:[]}),bytes:async()=>new Uint8Array()};
+   const map=await recognize(source,'eng',[0],()=>{});
+   const redacted=await flatten(source,144,1,{x:0,y:0,w:.5,h:1},url=>canvas.dataset.mask=url);
+   const masked=await canvasFor(canvas.dataset.mask!);
+   if(!redacted.length||masked.getContext('2d')!.getImageData(5,5,1,1).data[0]!==0)throw Error('영역 삭제 실패');
+   const ttf=new Uint8Array(await (await fetch('/fonts/sans.ttf')).arrayBuffer());
+   const bytes=await mark(await flatten(source,144,.9),{ocr:map},0,ttf);
+   const stamp=decode(canvas.toDataURL().split(',')[1]);
+   const stamped=await mark(redacted,{stamp,rect:{x:.1,y:.1,w:.5,h:.3},watermark:'검토용',number:true},0,ttf);
+   if(!stamped.length)throw Error('도장 삽입 실패');
+   await writeCopy(path,bytes,'sample-test');
+   const saved=await api<{pages:{text:string}[]}>({op:'document_text',path,password:'sample-test',start:0,count:1});
+   if(!saved.pages[0].text.replace(/\s/g,'').includes('HELLO'))throw Error('OCR 텍스트 재열기 실패');
+   c.fillStyle='white';c.fillRect(0,0,900,240);c.fillStyle='black';await document.fonts.load('80px DalPDFSans');c.font='80px DalPDFSans';c.fillText('대한민국 문서',45,150);
+   const korean=await recognize(source,'kor+eng',[0],()=>{});
+   return textOf(map.get(0)?.chars??[])+textOf(korean.get(0)?.chars??[]);
+  },
   mergePDFs:async paths=>{await mergePDFs(paths);},
   compareWith:path=>assistant.compareWith(path),
  };
 }).catch(()=>{});
 
 function resetTranslation(){
- assistant.reset();evidence=null;
+ recognized.clear();translationCache.clear();assistant.reset();evidence=null;
  translationJob++; if(translating)void invoke('cancel_translation');
  translationRevision=0;savedTranslationRevision=0;textCache.clear();translations.clear();skippedTranslationPages.clear();translationErrors.clear();translatedView=false;viewControls();chosenText='';chosenPage=-1;
  $('translation-source').textContent='';$('translation-result').textContent='';
@@ -482,10 +529,10 @@ function translationControls(){
 }
 function closeTranslation(){
  if(translating){translationJob++;void invoke('cancel_translation');}translationOpen=false;$('translation').hidden=true;
- for(const el of mounted.values())el.querySelector('.text-layer')?.remove();
+ for(const [page,el] of mounted)if(!recognized.has(page))el.querySelector('.text-layer')?.remove();
 }
 async function pageText(page:number){
- const cached=textCache.get(page);if(cached)return cached;
+ const cached=recognized.get(page)??textCache.get(page);if(cached)return cached;
  const identity=doc,revision=doc?.revision;
  const data=await api<PageText>({op:'page_text',page});
  if(doc!==identity||doc?.revision!==revision)throw new Error('문서가 변경되었습니다. 다시 선택해 주세요.');
@@ -495,7 +542,7 @@ async function pageText(page:number){
 async function textLayer(page:number,el:HTMLElement,gen:number){
  try{
   const data=await pageText(page);
-  if(gen!==generation||(!translationOpen&&annotations.mode!=='highlight')||!el.isConnected)return;
+  if(gen!==generation||(!translationOpen&&annotations.mode!=='highlight'&&!recognized.has(page))||!el.isConnected)return;
   const layer=document.createElement('div');layer.className='text-layer';layer.dataset.page=String(page);
   data.chars.forEach((c,i)=>{
    const span=document.createElement('span');span.textContent=c.text;span.dataset.char=String(i);
@@ -503,7 +550,7 @@ async function textLayer(page:number,el:HTMLElement,gen:number){
    layer.append(span);
   });
   layer.onclick=e=>{
-   const unit=annotations.mode==='highlight'?'drag':$<HTMLSelectElement>('selection-unit').value;
+   const unit=!translationOpen||annotations.mode==='highlight'?'drag':$<HTMLSelectElement>('selection-unit').value;
    const span=(e.target as HTMLElement).closest<HTMLElement>('[data-char]');
    if(unit==='drag'||!span)return;
    const [start,end]=unitRange(data.chars,Number(span.dataset.char),unit as 'sentence'|'paragraph');
@@ -572,11 +619,13 @@ async function startTranslation(scope:boolean|'all'|'remaining'){
    const source=sources.join('\n\n');
    if(!source.trim()){
     if(entire){skipped++;skippedTranslationPages.add(page);continue;}
-    throw new Error('추출할 텍스트가 없습니다. 스캔 이미지의 글자는 번역할 수 없습니다.');
+    throw new Error('추출할 텍스트가 없습니다. 문서 도구에서 OCR을 먼저 실행하세요.');
    }
    $('translation-source').textContent=source;
    $('translation-source-label').textContent=`${page+1}페이지 ${scope?'전체':'선택 내용'} → ${language}`;
-   const result=await invoke<string[]>('translate',{texts:sources,target:language,job,glossary:assistant.glossary(language)});
+   const glossary=assistant.glossary(language),key=JSON.stringify([sources,language,glossary]);
+   const result=translationCache.get(key)??await invoke<string[]>('translate',{texts:sources,target:language,job,glossary});
+   if(job===translationJob){translationCache.set(key,result);if(translationCache.size>80)translationCache.delete(translationCache.keys().next().value!);}
    if(job!==translationJob)return;
    if(result.length!==blocks.length)throw new Error('번역 결과의 문단 수가 일치하지 않습니다.');
    blocks.forEach((b,i)=>b.text=result[i]);translationRevision++;translations.set(page,{wholePage:!!scope,language,blocks});translationErrors.delete(page);completed++;
@@ -637,6 +686,7 @@ async function translatedLayer(page:number,el:HTMLElement,img:HTMLImageElement,w
   const box=rangeBox(b.chars);if(!box[2]||!box[3])continue;
   const text=document.createElement('div');text.className='translated-block';text.dataset.block=String(index);text.textContent=b.text;text.title=b.text;
   text.style.cssText=`color:${b.chars.find(c=>c.text.trim())?.color??"#111"};left:${box[0]*100}%;top:${box[1]*100}%;width:${box[2]*100}%;height:${box[3]*100}%`;
+  if(recognized.has(page))text.style.background='white';
   el.append(text);
   styleTranslationBlock(text,b,page);
  }
@@ -691,7 +741,7 @@ async function translationPayload(){
    const color=(block.chars.find(c=>c.text.trim())?.color??'rgb(0,0,0)').match(/\d+/g)!.map(Number);
    lines.push(...layout.lines.filter(l=>l.text.trim()).map(l=>({...l,size:layout.size,color})));
   }
-  pages.push({page,whole_page:translated.wholePage,masks:translated.blocks.flatMap(b=>b.chars.filter(c=>c.text.trim()).map(c=>c.box)),lines});
+  pages.push({page,whole_page:translated.wholePage&&!recognized.has(page),masks:translated.blocks.flatMap(b=>b.chars.filter(c=>c.text.trim()).map(c=>c.box)),lines});
  }
  return {font,pages};
 }
@@ -704,6 +754,41 @@ async function saveTranslatedPDF(){
  const path=await save({defaultPath:doc.path.replace(/\.pdf$/i,'-번역.pdf'),filters:[{name:'PDF',extensions:['pdf']}]});
  if(!path||doc!==currentDoc)return;
  await task(`번역 PDF 저장 중 · ${payload.pages.length}페이지의 번역문을 포함합니다…`,async()=>{
-  await api({op:'save_translation',path,...payload});savedTranslationRevision=exportRevision;toast('번역 PDF를 저장했습니다. 원본 파일은 유지됩니다.');
+  if(!await exportPdf({op:'save_translation',path,...payload},!!doc?.encrypted))return;savedTranslationRevision=exportRevision;toast('번역 PDF를 저장했습니다. 원본 파일은 유지됩니다.');
  });
 }
+
+async function compareTranslation(){
+ if(!translations.size)throw Error('먼저 페이지를 번역하세요.');
+ const body=document.createElement('div');body.className='parallel-text';
+ const edits:{field:HTMLTextAreaElement;block:TranslationBlock}[]=[];
+ for(const [page,entry] of [...translations].sort(([a],[b])=>a-b)){
+  for(const block of entry.blocks){
+   const source=document.createElement('p'),field=document.createElement('textarea');
+   source.textContent=(page+1)+'쪽 · '+translationText(block.chars);
+   field.value=block.text;field.ariaLabel=(page+1)+'쪽 번역문';field.rows=Math.max(3,Math.ceil(block.text.length/30));
+   edits.push({field,block});body.append(source,field);
+  }
+ }
+ if(await choice('원문과 번역문 비교',['수정 반영'],body)!==0)return;
+ if(edits.some(e=>!e.field.value.trim()))throw Error('빈 번역문이 있습니다.');
+ for(const {block,field} of edits)block.text=field.value;
+ translationRevision++;$('translation-result').textContent=translations.get(current)?.blocks.map(b=>b.text).join('\n\n')??'';
+ setTranslationView(true);
+}
+$('work-tools').onclick=async()=>{
+ if(!doc||busy||translating||assistant.running)return;
+ const identity=doc;
+ await task('문서 도구 실행 중…',async()=>{
+  const {tools}=await import('./tools');
+
+  await tools({
+   pages:identity.pages,current,structured:!!structureLabels().length,encrypted:identity.encrypted,
+   render:(page,width)=>api<string>({op:'render',page,width}),
+   bytes:async()=>decode(await api<string>({op:'copy_source'})),
+   text:pageText,recognized,compare:compareTranslation,
+   refresh:()=>{assistant.reset();layout();go(current)},
+   status:text=>{$('busy-label').textContent=text;toast(text)}
+  });
+ });
+};

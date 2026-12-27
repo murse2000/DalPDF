@@ -28,7 +28,7 @@ export class RecoveryManager {
     private epoch = 0;
     private dir: string | null = null;
 
-    constructor(private readonly api: RecoveryApi, private readonly delay = 1200) {}
+    constructor(private readonly api: RecoveryApi, private readonly delay = 1200, private readonly report?: (message:string)=>void) {}
 
     get available(): boolean {
         return this.dir !== null;
@@ -60,13 +60,17 @@ export class RecoveryManager {
         }, this.delay);
     }
 
-    private async write(epoch: number): Promise<void> {
+    private async write(epoch: number, retry=true): Promise<void> {
         if (!this.dir || epoch !== this.epoch) return;
         try {
             await this.api({op: 'write_recovery', dir: this.dir});
         } catch {
-            // 복구본 저장 실패는 편집을 막지 않습니다.
+            if(epoch!==this.epoch)return;
+            this.report?.(retry?'복구본 저장 실패 · 5초 뒤 재시도':'복구본 저장 실패 · 디스크 공간을 확인하고 직접 저장하세요.');
+            if(retry)this.timer=setTimeout(()=>void this.write(epoch,false),5000);
+            return;
         }
+        if(epoch===this.epoch)this.report?.('복구본 저장 '+new Date().toLocaleTimeString());
     }
 
     cancel(): void {

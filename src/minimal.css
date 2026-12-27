@@ -1,0 +1,88 @@
+:root {
+  --surface:#1d1f23;
+  --line:#ffffff17;
+  --muted:#adb1bc;
+  --blue:#b7d2ff;
+  color:#eef0f4;
+  background:#16171a;
+}
+#app, #viewport {background:#16171a}
+button {border-radius:7px}
+button:hover:not(:disabled), button[aria-expanded=true], .reader-menu button.active {background:#ffffff0d}
+button:focus-visible, input:focus-visible {outline:2px solid #aac9fb}
+#welcome {
+  margin:auto;
+  width:100%;
+  text-align:center;
+  padding:32px;
+  transform:translateY(-4vh);
+}
+#welcome img {border-radius:17px}
+#welcome h1 {font-size:30px;letter-spacing:-1.1px;font-weight:600;margin:12px 0 4px}
+#welcome p {color:var(--muted);font-size:13px;margin:0 0 25px}
+.start-actions {display:flex;justify-content:center;gap:8px}
+.start-actions button {height:40px;padding:0 18px;font-size:13px;gap:8px;border:1px solid var(--line)}
+.start-actions svg {width:16px;height:16px}
+.start-actions .primary {background:#e9effa;color:#19202c;font-weight:600;box-shadow:none}
+.start-actions .primary:hover {background:white}
+#toolbar {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
+  position:relative;
+  z-index:4;
+  height:48px;
+  overflow:visible;
+  padding:0 12px;
+  background:var(--surface);
+  color:#dadce3;
+  gap:10px;
+}
+.reader-left,.reader-center,.reader-right {display:flex;align-items:center;gap:3px;min-width:0}
+.reader-right {justify-content:flex-end}
+#toolbar button {height:31px;font-size:12px}
+#toolbar .icon-only,#toolbar #jump-form button {width:31px;height:31px}
+#toolbar svg {width:16px;height:16px;stroke-width:1.7}
+.document-name {margin-left:6px;flex:1}
+.document-name #filename {color:#e5e7ea;font-weight:500}
+#toolbar #jump-form {gap:4px}
+#toolbar #jump {background:#ffffff09;border:1px solid var(--line);width:42px;height:26px;font-size:12px}
+#toolbar .zoom {border:0;background:none;margin:0;gap:1px}
+#toolbar .zoom:before {content:"";height:16px;border-left:1px solid var(--line);margin:0 8px}
+#toolbar .zoom button {color:inherit}
+#zoom-value {min-width:50px}
+#toolbar #actions {margin-left:4px;gap:7px;padding:0 11px;background:#ffffff0b;border-color:var(--line)}
+#toolbar #actions:hover,#toolbar #actions[aria-expanded=true] {background:#ffffff18}
+#toolbar #undo:disabled,#toolbar #redo:disabled {display:none}
+.reader-menu {
+  position:absolute;top:calc(100% + 5px);right:10px;
+  background:#24262b;color:#eff1f5;box-shadow:0 10px 30px #0004;
+  border:1px solid var(--line);border-radius:11px;
+  width:203px;padding:6px;max-height:calc(100vh - 68px);overflow:auto;
+}
+#file-menu {right:auto;left:10px;width:230px}
+#toolbar .reader-menu button {justify-content:flex-start;width:100%;height:34px;gap:10px;padding:0 11px}
+#toolbar .reader-menu button[aria-pressed=true] {color:#bed7ff;background:#a2caff17}
+.reader-menu hr {border:0;border-top:1px solid var(--line);margin:5px 6px}
+#filemeta {display:block;padding:9px 11px 12px;font-size:11px;line-height:1.6;color:var(--muted)}
+#find-menu {width:260px}
+#search-form #search {width:100%;flex:1;font-size:13px;padding:8px}
+#toolbar #search-form button {width:34px}
+#statusbar {background:var(--surface);height:26px;display:flex;justify-content:flex-start;gap:12px;font-size:11px;color:var(--muted)}
+#statusbar:has(#status:empty):has(#recovery-status:empty):has(#page-status:empty){display:none}
+#app .sidebar,#inspector,#translation,#assistant,dialog,.work-dialog {background:var(--surface);color:#eef0f4}
+.rail-label {font-size:12px;padding:8px 8px 14px;color:var(--muted)}
+.pdf-page {box-shadow:0 1px 6px #0003}
+.work-dialog .dialog-actions {gap:5px}
+.work-dialog:not(:has(input,textarea,canvas,img,pre,.parallel-text)):has(.dialog-actions>button:nth-child(9)) {width:380px}
+.work-dialog .dialog-actions:has(>button:nth-child(9)) {display:grid;grid-template-columns:1fr 1fr}
+.work-dialog .dialog-actions:has(>button:nth-child(9)) button {border:1px solid var(--line);background:transparent;color:inherit;box-shadow:none}
+.work-dialog .dialog-actions:has(>button:nth-child(9)) button:hover {background:#ffffff0e}
+@media(max-width:960px){
+  #toolbar {grid-template-columns:minmax(0,1fr) auto auto;padding:0 6px;gap:4px}
+  #toolbar .reader-left,#toolbar .reader-right {gap:0}
+}
+@media(max-width:730px){
+  #toolbar .icon-only,#toolbar #jump-form button {width:26px}
+  #toolbar #actions span,.zoom:before {display:none}
+  #toolbar .reader-center {gap:0}
+}

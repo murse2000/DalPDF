@@ -147,6 +147,10 @@ pub enum Request {
     Save {
         path: String,
     },
+
+    CopySource,
+    ProtectedSource { operation: Box<Request> },
+    WriteCopy { path: String, data: String, password: Option<String> },
     PrintSnapshot { path: String },
     SaveTranslation {
         path: String,
@@ -242,11 +246,14 @@ fn save_atomic(pdfium: &Pdfium, doc: &PdfDocument, path: &str, password: Option<
     file.as_file().sync_all().map_err(err)?;
     {
         let check = pdfium.load_pdf_from_file(file.path(), password).map_err(err)?;
+        if password.is_some_and(|p| !p.is_empty()) && pdfium.load_pdf_from_file(file.path(), None).is_ok() {
+            return Err("암호 보호를 유지할 수 없어 저장하지 않았습니다.".into());
+        }
         if check.pages().len() != doc.pages().len() {
             return Err("저장 결과의 페이지 수가 일치하지 않습니다.".into());
         }
     }
-    file.persist(target).map_err(err)?;
+    file.persist(target).map_err(|e|format!("저장 파일 교체 실패: {e}"))?;
     Ok(())
 }
 
@@ -404,6 +411,15 @@ pub fn handle<'a>(
     req: Request,
 ) -> Result<Value> {
     let req = match req {
+        Request::ProtectedSource { operation } => {
+            let s=state.as_ref().ok_or("PDF를 먼저 열어 주세요.")?;
+            let output=match *operation {
+                Request::Extract { pages, path } => extract_document(pdfium,s,&pages,&path)?,
+                Request::SaveTranslation { font, pages, path } => translation_document(pdfium,s,&path,&font,&pages)?,
+                _ => return Err("지원하지 않는 작업입니다.".into()),
+            };
+            return Ok(json!(STANDARD.encode(output.save_to_bytes().map_err(err)?)));
+        }
         Request::Open { path, password } => {
             let doc = open_document(pdfium, &path, password.as_deref())?;
             if doc.pages().is_empty() {
@@ -469,6 +485,19 @@ pub fn handle<'a>(
     let password = secret.as_deref().map(|value| value.as_str());
     match req {
         Request::Info => info(s),
+        Request::CopySource => {
+            if !s.doc.permissions().can_extract_text_and_graphics().map_err(err)? || !s.doc.permissions().can_modify_document_content().map_err(err)? {
+                return Err("내용 추출 및 편집 권한이 필요합니다.".into());
+            }
+            if s.password.is_some() {
+                let mut copy=pdfium.create_new_pdf().map_err(err)?;
+                for i in 0..s.doc.pages().len() {
+                    copy.pages_mut().copy_page_from_document(&s.doc,i,i).map_err(err)?;
+                }
+                return Ok(json!(STANDARD.encode(copy.save_to_bytes().map_err(err)?)));
+            }
+            Ok(json!(STANDARD.encode(s.doc.save_to_bytes().map_err(err)?)))
+        }
         Request::WriteRecovery { dir } => {
             write_recovery(pdfium, s, &dir)?;
             Ok(json!(true))
@@ -648,26 +677,50 @@ pub fn handle<'a>(
             save_atomic(pdfium, &s.doc, &path, password)?;
             Ok(json!({"saved":true}))
         }
+        Request::WriteCopy { path, data, password } => {
+            let target = Path::new(&path);
+            if target.exists() {return Err("새 파일 이름을 선택하세요.".into());}
+            let bytes = STANDARD.decode(data).map_err(err)?;
+            match target.extension().and_then(|v| v.to_str()).map(str::to_ascii_lowercase).as_deref() {
+                Some("pdf") => {
+                    let copy = pdfium.load_pdf_from_byte_slice(&bytes, password.as_deref()).map_err(err)?;
+                    if copy.pages().is_empty() || (password.is_some() && pdfium.load_pdf_from_byte_slice(&bytes,None).is_ok()) {
+                        return Err("PDF 보호 또는 내용 검증에 실패했습니다.".into());
+                    }
+                }
+                Some("xlsx") if bytes.starts_with(b"PK") => (),
+                _ => return Err("잘못된 출력 형식입니다.".into()),
+            }
+            let mut file = tempfile::NamedTempFile::new_in(target.parent().ok_or("경로 오류")?).map_err(err)?;
+            file.write_all(&bytes).map_err(err)?;
+            file.as_file().sync_all().map_err(err)?;
+            file.persist_noclobber(target).map_err(err)?;
+            Ok(json!(true))
+        }
         Request::Save { path } => {
+            let target = Path::new(&path);
+            if !s.doc.signatures().is_empty() && same_target(&path,&s.path) {
+                return Err("서명 원본과 다른 이름으로 저장하세요.".into());
+            }
+            if target.exists() {
+                let mut backup = tempfile::Builder::new().prefix("DalPDF-backup-").suffix(".pdf")
+                    .tempfile_in(target.parent().ok_or("경로 오류")?).map_err(err)?;
+                std::io::copy(&mut fs::File::open(target).map_err(err)?, &mut backup).map_err(err)?;
+                backup.as_file().sync_all().map_err(err)?;
+                backup.keep().map_err(|e|format!("백업 보존 실패: {e}"))?;
+                // Windows에서는 열린 원본의 파일 핸들을 먼저 놓아야 교체할 수 있습니다.
+                if cfg!(windows) {
+                    let backing = snapshot(&s.doc)?;
+                    s.doc = pdfium.load_pdf_from_file(backing.path(), password).map_err(err)?;
+                    s.backing = Some(backing);
+                }
+            }
             save_atomic(pdfium, &s.doc, &path, password)?;
             s.path = path;
             info(s)
         }
         Request::Extract { pages, path } => {
-            if !s.doc.permissions().can_assemble_document().map_err(err)? {
-                return Err("문서의 페이지 추출 권한이 없습니다.".into());
-            }
-            if Path::new(&path) == Path::new(&s.path) {
-                return Err("쪼갠 PDF는 다른 이름으로 저장하세요.".into());
-            }
-            let indices = page_range(&pages, s.doc.pages().len())?;
-            let mut out = pdfium.create_new_pdf().map_err(err)?;
-            for p in indices {
-                let end = out.pages().len();
-                out.pages_mut()
-                    .copy_page_from_document(&s.doc, p, end)
-                    .map_err(err)?;
-            }
+            let out = extract_document(pdfium,s,&pages,&path)?;
             save_atomic(pdfium, &out, &path, None)?;
             Ok(json!(true))
         }
@@ -767,6 +820,29 @@ fn editable_annotation(annotation: &PdfPageAnnotation) -> Result<()> {
     else { Err("형광펜과 메모만 수정할 수 있습니다.".into()) }
 }
 
+fn extract_document<'a>(pdfium:&'a Pdfium,s:&Session,pages:&str,path:&str)->Result<PdfDocument<'a>> {
+    if !s.doc.permissions().can_assemble_document().map_err(err)? {
+        return Err("문서의 페이지 추출 권한이 없습니다.".into());
+    }
+    if same_target(path,&s.path) {
+        return Err("쪼갠 PDF는 다른 이름으로 저장하세요.".into());
+    }
+    let indices = page_range(pages, s.doc.pages().len())?;
+    let mut out = pdfium.create_new_pdf().map_err(err)?;
+    for p in indices {
+        let end = out.pages().len();
+        out.pages_mut()
+            .copy_page_from_document(&s.doc, p, end)
+            .map_err(err)?;
+    }
+    Ok(out)
+}
+
+fn same_target(a:&str,b:&str)->bool {
+    Path::new(a)==Path::new(b) || Path::new(a).canonicalize().ok()
+        .zip(Path::new(b).canonicalize().ok()).is_some_and(|(x,y)|x==y)
+}
+
 fn save_translation(
     pdfium: &Pdfium,
     session: &Session,
@@ -774,13 +850,12 @@ fn save_translation(
     font: &str,
     pages: &[TranslationPage],
 ) -> Result<()> {
-    if Path::new(path) == Path::new(&session.path)
-        || Path::new(path)
-            .canonicalize()
-            .ok()
-            .zip(Path::new(&session.path).canonicalize().ok())
-            .is_some_and(|(a, b)| a == b)
-    {
+    let output=translation_document(pdfium,session,path,font,pages)?;
+    save_atomic(pdfium, &output, path, None)
+}
+
+fn translation_document<'a>(pdfium:&'a Pdfium, session:&Session, path:&str, font:&str, pages:&[TranslationPage]) -> Result<PdfDocument<'a>> {
+    if same_target(path,&session.path) {
         return Err("번역 PDF는 원본과 다른 이름으로 저장하세요.".into());
     }
     if !session.doc.permissions().can_extract_text_and_graphics().map_err(err)? {
@@ -852,6 +927,7 @@ fn save_translation(
                 .as_image()
                 .map_err(err)?
                 .to_rgb8();
+            let scanned = source.text().map_err(err)?.all().trim().is_empty();
             for mask in &translation.masks {
                 let x = (mask[0] * original.width() as f32 - 1.)
                     .floor()
@@ -866,6 +942,12 @@ fn save_translation(
                     .ceil()
                     .clamp(y as f32, original.height() as f32) as u32;
                 if right > x && bottom > y {
+                    if scanned {
+                        for row in y..bottom {
+                            for col in x..right { original.put_pixel(col,row,image::Rgb([255;3])); }
+                        }
+                        continue;
+                    }
                     let patch = image::imageops::crop_imm(&background, x, y, right - x, bottom - y);
                     image::imageops::replace(&mut original, &patch.to_image(), x as i64, y as i64);
                 }
@@ -919,29 +1001,6 @@ fn save_translation(
         }
         page.regenerate_content().map_err(err)?;
     }
-    save_atomic(pdfium, &output, path, None)
-}
-
-fn rebuild_pages<'a>(
-    pdfium: &'a Pdfium,
-    source: &PdfDocument<'_>,
-    order: &[Option<usize>],
-    blank: PdfPagePaperSize,
-) -> Result<PdfDocument<'a>> {
-    let mut output = pdfium.create_new_pdf().map_err(err)?;
-    for (position, entry) in order.iter().enumerate() {
-        match entry {
-            Some(source_page) => {
-                output
-                    .pages_mut()
-                    .copy_page_from_document(source, *source_page as i32, position as i32)
-                    .map_err(err)?;
-            }
-            None => {
-                output.pages_mut().create_page_at_index(blank, position as i32).map_err(err)?;
-            }
-        }
-    }
     Ok(output)
 }
 
@@ -988,11 +1047,10 @@ fn mutate<'a>(pdfium: &'a Pdfium, doc: &mut PdfDocument<'a>, req: Request) -> Re
             if from == to {
                 return Ok(());
             }
-            let mut order: Vec<usize> = (0..count as usize).collect();
-            let moved = order.remove(from as usize);
-            order.insert(to as usize, moved);
-            let pages: Vec<Option<usize>> = order.into_iter().map(Some).collect();
-            *doc = rebuild_pages(pdfium, doc, &pages, PdfPagePaperSize::a4())?;
+            let mut temp = pdfium.create_new_pdf().map_err(err)?;
+            temp.pages_mut().copy_page_from_document(doc, from, 0).map_err(err)?;
+            doc.pages().get(from).map_err(err)?.delete().map_err(err)?;
+            doc.pages_mut().copy_page_from_document(&temp, 0, to).map_err(err)?;
             return Ok(());
         }
         Request::DeletePage { page } => {
@@ -1003,11 +1061,7 @@ fn mutate<'a>(pdfium: &'a Pdfium, doc: &mut PdfDocument<'a>, req: Request) -> Re
             if count <= 1 {
                 return Err("마지막 페이지는 삭제할 수 없습니다.".into());
             }
-            let pages: Vec<Option<usize>> = (0..count as usize)
-                .filter(|index| *index != page as usize)
-                .map(Some)
-                .collect();
-            *doc = rebuild_pages(pdfium, doc, &pages, PdfPagePaperSize::a4())?;
+            doc.pages().get(page).map_err(err)?.delete().map_err(err)?;
             return Ok(());
         }
         Request::InsertBlankPage { index } => {
@@ -1020,9 +1074,7 @@ fn mutate<'a>(pdfium: &'a Pdfium, doc: &mut PdfDocument<'a>, req: Request) -> Re
                 let page = doc.pages().get(neighbor).map_err(err)?;
                 PdfPagePaperSize::Custom(page.width(), page.height())
             };
-            let mut pages: Vec<Option<usize>> = (0..count as usize).map(Some).collect();
-            pages.insert(index as usize, None);
-            *doc = rebuild_pages(pdfium, doc, &pages, blank)?;
+            doc.pages_mut().create_page_at_index(blank, index).map_err(err)?;
             return Ok(());
         }
         _ => {}
@@ -1294,6 +1346,34 @@ pub fn library_path(base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editing_encrypted_pages_keeps_protection_and_backup() {
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited.pdf");
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/encrypted.pdf"), &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let path = path.to_string_lossy().to_string();
+        let mut session = None;
+        for op in [
+            Request::Open { path:path.clone(), password: Some("dalpdf-open".into()) },
+            Request::InsertBlankPage { index: 1 },
+            Request::MovePage { from: 2, to: 0 },
+            Request::DeletePage { page: 2 },
+            Request::Save { path: path.clone() }
+        ] {handle(&pdfium,&mut session,op).unwrap();}
+        assert!(pdfium.load_pdf_from_file(&path,None).is_err());
+        assert_eq!(pdfium.load_pdf_from_file(&path,Some("dalpdf-open")).unwrap().pages().len(),12);
+        let dest = dir.path().join("subset.pdf");
+        let result = handle(&pdfium,&mut session,Request::ProtectedSource {
+            operation:Box::new(Request::Extract { pages:"1-2".into(),path:dest.to_string_lossy().into_owned() })
+        }).unwrap();
+        assert!(!dest.exists());
+        let data=STANDARD.decode(result.as_str().unwrap()).unwrap();
+        assert_eq!(pdfium.load_pdf_from_byte_slice(&data,None).unwrap().pages().len(),2);
+        let backup=fs::read_dir(dir.path()).unwrap().flatten().find(|f|f.file_name().to_string_lossy().starts_with("DalPDF-backup-")).unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(),original);
+    }
     fn fixture(pdfium: &Pdfium, path: &Path, count: i32) {
         let mut d = pdfium.create_new_pdf().unwrap();
         let font = d.fonts_mut().helvetica();
@@ -1688,9 +1768,12 @@ mod tests {
         assert_eq!(opened["structure"]["signatures"], 1);
         let inserted = handle(&pdfium, &mut state, Request::InsertBlankPage { index: 1 }).unwrap();
         assert_eq!(inserted["pages"].as_array().unwrap().len(), 2);
-        assert_eq!(inserted["structure"]["bookmarks"], 0);
-        assert_eq!(inserted["structure"]["forms"], false);
-        assert_eq!(inserted["structure"]["signatures"], 0);
+        assert_eq!(inserted["structure"], opened["structure"]);
+        let copy=dir.path().join("copy.pdf").to_string_lossy().into_owned();
+        assert!(handle(&pdfium,&mut state,Request::Save{path:path.to_string_lossy().into_owned()}).is_err());
+        handle(&pdfium,&mut state,Request::Save{path:copy.clone()}).unwrap();
+        let reopened=handle(&pdfium,&mut state,Request::Open{path:copy,password:None}).unwrap();
+        assert_eq!(reopened["structure"],opened["structure"]);
     }
     #[test]
     fn pages_can_be_rotated_moved_deleted_and_inserted_with_undo() {

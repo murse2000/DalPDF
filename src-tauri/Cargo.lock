@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "dalpdf"
-version = "0.1.7"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "image",

@@ -247,3 +247,13 @@ Apple 공증 및 Windows Authenticode 서명은 미적용이며, 업데이트 �
 - 공개 릴리즈 https://github.com/murse2000/DalPDF/releases/tag/v0.1.7 (2026-12-20T07:46:49Z, draft·prerelease 아님, 자산 11개) 및 원격 태그 `f6695e0f7e4a3151bf4560cce341131ff4550b6b` 확인. `releases/latest`가 v0.1.7을 반환한다. 자산 크기는 `DalPDF-0.1.7-arm64.dmg` 1,944,254,890바이트, `DalPDF-0.1.7-arm64.app.tar.gz` 1,941,106,086바이트, `DalPDF-0.1.7-x64-setup.exe` 1,936,635,572바이트, `DalPDF-0.1.7-arm64-light.app.tar.gz` 64,662,115바이트, `DalPDF-0.1.7-x64-light-setup.exe` 60,889,660바이트다.
 - 로컬에서 `node scripts/verify-release.mjs --download-light`(비인증 `latest/download/latest.json`·`SHA256SUMS.txt` 확인 및 경량 패키지 2개 본문 서명 검증)도 통과했다. main push 경량 CI `50596426981`도 Windows·macOS 모두 16단계 성공했다.
 - 후속 수동 확인: 이전 버전과 마찬가지로 Apple 공증·Windows Authenticode는 인증서가 없어 미적용이며, 실제 설치본의 수동 편집·인쇄·앱 내 자동 업데이트·Vulkan GPU 번역 속도는 `tests/WINDOWS_QA.md` 체크리스트에 따른다.
+
+## 2026-12-26 문서 도구 확장 검증 (로컬 Windows 개발 빌드)
+
+- `npm test`에서 Node 35개, Rust 30개, Vitest 45개를 검증했다. Rust에서 기본 제외되는 8개 중 실제 모델 용어집과 문서 질문 테스트는 별도로 실행했다. 업데이터 테스트 16개도 통과했다.
+- `npm run check`로 TypeScript, Vite, Clippy를 검사했다. Vite의 큰 청크 안내와 기존 PDFium 라이브러리의 미사용 코드 경고가 남아 있다.
+- Windows에서 암호 PDF의 빈 쪽 삽입, 쪽 이동 및 삭제 후 같은 경로에 저장하고 원래 암호로 다시 열었다. 백업과 편집 전 파일의 바이트가 같고 암호 없이 열리지 않음을 확인했다. 보호 사본용 추출은 지정한 파일을 생성하지 않고 메모리로 두 쪽을 반환했다.
+- 구조 예제에서 빈 쪽을 추가한 뒤 원본 저장 차단을 확인했다. 사본을 다시 열어 양식 존재 여부와 서명 및 책갈피 개수가 같음을 확인했다. 서명의 유효성이나 모든 양식 동작을 검증한 것은 아니다.
+- `cargo build --manifest-path src-tauri/Cargo.toml --features ui-smoke` 후 `node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`로 WebView2를 실행했다. 암호 오류 후 재입력, 문서 도구 열기와 닫기, 한국어와 영어 이미지 인식, 영문 인식 결과의 암호 PDF 재열기 및 텍스트 추출, 삭제용 캔버스 픽셀, PNG 및 워터마크 출력 생성, 페이지 편집, 병합과 비교를 확인했다.
+- 실제 로컬 모델로 용어집을 반영한 번역과 최대 전압 질문에 대한 5 V 응답 및 근거 인용을 확인했다.
+- 별도 확인 대상은 macOS, 중국어와 일본어 OCR 정확도, Excel 프로그램에서의 표 표시, 대량 파일 일괄 처리, 손글씨 입력 및 출력 위치의 육안 검토다. 테스트용 실행 파일은 배포용 설치 파일과 다르다.

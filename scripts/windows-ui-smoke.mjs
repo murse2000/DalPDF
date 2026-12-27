@@ -46,6 +46,10 @@ async function evaluate(send, expression) {
 const snapshot = `(() => {
     const page0 = document.querySelector('.pdf-page[data-page="0"]');
     return {
+        rendered: Boolean(document.querySelector('.pdf-page > img')?.naturalWidth),
+        welcome: document.getElementById('welcome')?.hidden===false && !document.querySelector('dialog[open]'),
+        toolCount: document.querySelectorAll('.work-dialog[open] button').length,
+        idle: document.getElementById('busy')?.hidden,
         dialogOpen: document.getElementById('password-dialog')?.open ?? false,
         filename: document.getElementById('password-filename')?.textContent ?? '',
         errorHidden: document.getElementById('password-error')?.hidden ?? true,
@@ -169,17 +173,36 @@ try {
     console.log('암호 문서 열림 확인:', JSON.stringify({meta: opened.meta, items: opened.items, testApi: opened.testApi}));
     await checkAccessibility(send, '문서 화면');
 
+    if(process.env.DALPDF_PREVIEW){
+        await waitFor(send,'PDF 표시',state=>state.rendered);
+        await sleep(300);
+        const shot=await send('Page.captureScreenshot',{format:'png'});
+        fs.writeFileSync(path.join(root,'artifacts','reader-preview.png'),Buffer.from(shot.result.data,'base64'));
+    }
+    const minimal = await evaluate(send, "document.getElementById('app').classList.contains('sidebar-collapsed') && document.getElementById('actions-menu').hidden");
+    if (!minimal) throw Error('읽기 화면 초기 상태 오류');
+    await evaluate(send, "document.getElementById('actions').click()");
+    await evaluate(send, "document.getElementById('work-tools').click()");
+    await evaluate(send, "document.getElementById('sidebar-toggle').click()");
+    await waitFor(send,'문서 도구 열기',state=>state.toolCount>=9);
+    await evaluate(send, "document.querySelector('.work-dialog button:last-child').click()");
+    await waitFor(send,'문서 도구 닫기',state=>state.idle&&!state.toolCount);
+    const output = path.join(root,'src-tauri','target','ocr-'+Date.now()+'.pdf');
+    const recognized = await evaluate(send, 'window.__dalpdfTest.smokeTools('+JSON.stringify(output)+')');
+    if (!recognized.includes('HELLO') || !recognized.replace(/\s/g,'').includes('대한민국') || !fs.existsSync(output)) throw Error('OCR 오류: '+recognized);
+    console.log('OCR 및 암호 저장 확인',recognized);
+    fs.unlinkSync(output);
     // 2. 페이지 관리: 회전, 빈 페이지 추가, 삭제 후 실행 취소 버튼 활성화를 확인합니다.
     await evaluate(send, `(() => { document.querySelector('.page-item[data-page="0"] [data-action="rotate-right"]').click(); return true; })()`);
-    const rotated = await waitFor(send, '페이지 회전', state => state.firstLandscape && state.pages > 0 && !state.undoDisabled);
+    const rotated = await waitFor(send, '페이지 회전', state => state.idle && state.firstLandscape && state.pages > 0 && !state.undoDisabled);
     console.log('페이지 회전 확인:', JSON.stringify({firstLandscape: rotated.firstLandscape, undoDisabled: rotated.undoDisabled}));
 
     await evaluate(send, `(() => { document.getElementById('add-blank-page').click(); return true; })()`);
-    const inserted = await waitFor(send, '빈 페이지 추가', state => state.meta.includes('13페이지') && state.items === 13);
+    const inserted = await waitFor(send, '빈 페이지 추가', state => state.idle && state.meta.includes('13페이지') && state.items === 13);
     console.log('빈 페이지 추가 확인:', JSON.stringify({meta: inserted.meta, items: inserted.items}));
 
     await evaluate(send, `(() => { document.querySelector('.page-item[data-page="12"] [data-action="delete"]').click(); return true; })()`);
-    const deleted = await waitFor(send, '페이지 삭제', state => state.meta.includes('12페이지') && state.items === 12);
+    const deleted = await waitFor(send, '페이지 삭제', state => state.idle && state.meta.includes('12페이지') && state.items === 12);
     console.log('페이지 삭제 확인:', JSON.stringify({meta: deleted.meta, items: deleted.items}));
 
     // 3. 테스트 API가 노출된 ui-smoke 빌드에서만 병합·문서 비교를 자동 실행합니다.
@@ -199,6 +222,14 @@ try {
     await submitPassword(send, password);
     const compared = await waitFor(send, '문서 비교', state => !state.dialogOpen && state.compareFile === '이전: encrypted.pdf → 새 버전: encrypted.pdf' && state.compareCards > 0, 60000);
     console.log('문서 비교 확인:', JSON.stringify({compareFile: compared.compareFile, compareCards: compared.compareCards}));
+    if(process.env.DALPDF_PREVIEW){
+        await send('Page.reload');
+        await sleep(800);
+        await waitFor(send,'시작 화면',state=>state.welcome);
+        await checkAccessibility(send,'시작 화면');
+        const shot=await send('Page.captureScreenshot',{format:'png'});
+        fs.writeFileSync(path.join(root,'artifacts','welcome-preview.png'),Buffer.from(shot.result.data,'base64'));
+    }
     console.log('DalPDF Windows UI smoke passed');
 } catch (error) {
     console.error(error.stack ?? String(error));
