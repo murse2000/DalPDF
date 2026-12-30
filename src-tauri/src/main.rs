@@ -105,9 +105,10 @@ fn main() {
                 .spawn(move || {
                     let engine = engine::bind(&engine::library_path(&base));
                     let mut session = None;
+                    let mut tabs=std::collections::HashMap::new();
                     for job in rx {
                         let (result,reply) = match job {
-                            Job::Pdf(request,reply)=>(match &engine {Ok(pdfium)=>engine::handle(pdfium,&mut session,request),Err(e)=>Err(e.clone())},reply),
+                            Job::Pdf(request,reply)=>(match &engine {Ok(pdfium)=>engine::dispatch(pdfium,&mut session,&mut tabs,request),Err(e)=>Err(e.clone())},reply),
                             Job::Export(request,reply)=>(match &engine {Ok(pdfium)=>assistant_export::export(pdfium,request).map_err(engine::ApiError::from),Err(e)=>Err(e.clone())},reply),
                             #[cfg(target_os="windows")]
                             Job::PrintInfo(path,reply)=>(match &engine {Ok(pdfium)=>printing_windows::inspect(pdfium,&path,session.as_ref().and_then(|s|s.password())).map_err(engine::ApiError::from),Err(e)=>Err(e.clone())},reply),

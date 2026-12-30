@@ -28,3 +28,32 @@ export function documentLayout(pages: {width: number; height: number}[], viewpor
   }
   return {offsets, widths, heights, width: Math.max(viewportWidth, maxWidth + 72), height: y + 12};
 }
+
+export function readingLayout(pages:{width:number;height:number}[],viewport:number,zoom:number|null,mode:string,current:number){
+ const layout=documentLayout(pages,viewport,zoom);
+ const {offsets,widths,heights}=layout;
+ const left=pages.map(()=>layout.width/2);
+ if(mode==='single'){
+  offsets.fill(28);layout.height=heights[current]+56;
+ }else if(mode==='spread'){
+  let y=28,max=0;
+  for(let i=0;i<pages.length;i+=2){
+   const a=pages[i],b=pages[i+1];
+   const scale=zoom??Math.max(1,viewport-84)/(a.width+(b??a).width);
+   widths[i]=a.width*scale;heights[i]=a.height*scale;offsets[i]=y;
+   if(b){widths[i+1]=b.width*scale;heights[i+1]=b.height*scale;offsets[i+1]=y}
+   max=Math.max(max,widths[i]+12+(widths[i+1]??widths[i]));
+   y+=Math.max(heights[i],heights[i+1]??0)+18;
+  }
+  layout.width=Math.max(viewport,max+72);layout.height=y+12;
+  for(let i=0;i<pages.length;i+=2){
+   const start=(layout.width-widths[i]-12-(widths[i+1]??widths[i]))/2;
+   left[i]=start+widths[i]/2;if(pages[i+1])left[i+1]=start+widths[i]+12+widths[i+1]/2;
+  }
+ }else if(mode==='horizontal'){
+  let x=36;layout.height=0;
+  pages.forEach((_,i)=>{left[i]=x+widths[i]/2;offsets[i]=28;x+=widths[i]+18;layout.height=Math.max(layout.height,heights[i]+56)});
+  layout.width=x+18;
+ }
+ return {...layout,left};
+}

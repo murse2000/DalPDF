@@ -73,6 +73,12 @@ export class RecoveryManager {
         if(epoch===this.epoch)this.report?.('복구본 저장 '+new Date().toLocaleTimeString());
     }
 
+    async flush(){
+        if(!this.timer||!this.dir)return;
+        this.cancel();
+        await this.api({op:'write_recovery',dir:this.dir});
+    }
+
     cancel(): void {
         this.epoch++;
         if (this.timer) {

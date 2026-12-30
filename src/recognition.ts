@@ -14,7 +14,11 @@ export function linesToText(lines:Line[],width:number,height:number):PageText{
  }
  return {chars};
 }
-export async function recognize(source:Source,language:string,pages:number[],progress:(s:string)=>void){
+export function sparse(data:PageText){
+ const ink=data.chars.filter(c=>c.text.trim());
+ return ink.length<35 && ink.reduce((a,c)=>a+c.box[2]*c.box[3],0)<.025;
+}
+export async function recognize(source:Source,language:string,pages:number[],progress:(s:string)=>void,force=false){
  const {createWorker,OEM}=await import('tesseract.js');
  const base=new URL('/ocr/',location.href).href;
  const worker=await createWorker(language,OEM.LSTM_ONLY,{workerPath:base+'worker.min.js',workerBlobURL:false,corePath:base+'core.js',langPath:base.slice(0,-1),cacheMethod:'none'});
@@ -23,7 +27,7 @@ export async function recognize(source:Source,language:string,pages:number[],pro
   for(const page of pages){
    progress('문자 인식 중 · '+(page+1)+'쪽');
    const native=await source.text(page);
-   if(native.chars.some(c=>c.text.trim()))continue;
+   if(!force&&!sparse(native))continue;
    const img=new Image();img.src=await source.render(page,2100);await img.decode();
    const {data}=await worker.recognize(img,{}, {blocks:true,text:true});
    const lines=(data.blocks??[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines));

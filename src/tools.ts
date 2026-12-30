@@ -54,10 +54,10 @@ async function excel(h:Host){
  if(path)await writeCopy(path,workbook(editor.value.split('\n').map(r=>r.split('\t'))));
 }
 async function scan(h:Host){
- const body=form('<label>인식 언어<select><option value="kor+eng">한국어 + 영어</option><option value="eng">영어</option><option value="chi_sim+eng">중국어 간체 + 영어</option><option value="jpn+eng">일본어 + 영어</option></select></label><p>글자가 없는 페이지만 인식합니다.</p>');
+ const body=form('<label>인식 언어<select><option value="kor+eng">한국어 + 영어</option><option value="eng">영어</option><option value="chi_sim+eng">중국어 간체 + 영어</option><option value="jpn+eng">일본어 + 영어</option></select></label><label><input type="checkbox"> 기존 글자 수와 관계없이 강제 인식</label><p>기본값은 글자가 없거나 페이지 번호처럼 적은 쪽만 인식합니다.</p>');
  const action=await choice('오프라인 문자 인식',['현재 쪽','전체 문서'],body);
  if(action!==0&&action!==1)return;
- const result=await recognize(h,body.querySelector('select')!.value,action===0?[h.current]:h.pages.map((_,i)=>i),h.status);
+ const result=await recognize(h,body.querySelector('select')!.value,action===0?[h.current]:h.pages.map((_,i)=>i),h.status,body.querySelector('input')!.checked);
  for(const [i,data] of result)h.recognized.set(i,data);
  h.refresh();
  const preview=document.createElement('textarea');preview.readOnly=true;preview.rows=12;

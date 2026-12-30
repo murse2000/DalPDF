@@ -257,3 +257,11 @@ Apple 공증 및 Windows Authenticode 서명은 미적용이며, 업데이트 �
 - `cargo build --manifest-path src-tauri/Cargo.toml --features ui-smoke` 후 `node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`로 WebView2를 실행했다. 암호 오류 후 재입력, 문서 도구 열기와 닫기, 한국어와 영어 이미지 인식, 영문 인식 결과의 암호 PDF 재열기 및 텍스트 추출, 삭제용 캔버스 픽셀, PNG 및 워터마크 출력 생성, 페이지 편집, 병합과 비교를 확인했다.
 - 실제 로컬 모델로 용어집을 반영한 번역과 최대 전압 질문에 대한 5 V 응답 및 근거 인용을 확인했다.
 - 별도 확인 대상은 macOS, 중국어와 일본어 OCR 정확도, Excel 프로그램에서의 표 표시, 대량 파일 일괄 처리, 손글씨 입력 및 출력 위치의 육안 검토다. 테스트용 실행 파일은 배포용 설치 파일과 다르다.
+
+## 2026-12-30 v0.3.1 개선을 포함한 v0.4.0 Windows 로컬 검증
+
+- `npm test`에서 Node 35개, Rust 31개, Vitest 54개가 통과했다. Rust의 별도 실행 대상 8개는 제외했다. `npm run test:updater` 16개, `npm run check`, `npm run build`, `npm run version:check`도 통과했다.
+- 문서별 백업 보관 개수, 독립 편집 세션, 편집·이동·삭제·병합과 실행 취소에 따른 페이지별 결과 유지, 텍스트가 드문 페이지 판정, 네 가지 읽기 레이아웃을 검사했다. 0·90·180·270도 좌표 변환을 검사하고 도장과 머리말, 쪽 번호를 넣은 PDF를 다시 열어 회전값을 확인했다.
+- Windows에서 `npm run build`와 `cargo build --offline --manifest-path src-tauri/Cargo.toml --features ui-smoke` 실행 후 PowerShell에서 `$env:DALPDF_READER_QA='1'; node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`로 추가 검사를 실행했다.
+- WebView2에서 암호 오류와 재입력, OCR과 암호 저장, 페이지 편집, 병합 및 비교, 명령 검색, 환경 설정, 집중 모드, 라이트 테마, 네 가지 보기 방식과 선택 메뉴 표시를 확인했다. 마우스로 탭 순서 변경 및 가운데 클릭 닫기, 단축키 전환·닫기·복원, 열린 암호 문서의 인증과 편집 이력 유지를 확인했다. 암호 입력, 오류 안내, 문서 화면, 라이트 두 쪽 보기에서 자동 접근성 검사 위반은 없었다.
+- macOS, 실제 설치 패키지, 물리 프린터 출력, 회전별 도장 위치의 육안 대조는 이번 검증에 포함하지 않았다.

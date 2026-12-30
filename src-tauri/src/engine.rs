@@ -140,10 +140,14 @@ pub enum Request {
     MovePage { from: i32, to: i32 },
     DeletePage { page: i32 },
     InsertBlankPage { index: i32 },
+    SwitchTab { path:String },
+    CloseTab { path:String },
+    RecoveryFolders { dir:String },
     RecoveryStatus { dir: String },
     OpenRecovery { dir: String, password: Option<String> },
     WriteRecovery { dir: String },
     ClearRecovery { dir: String },
+    SaveManaged { path:String, keep:usize, days:u32, mib:u32 },
     Save {
         path: String,
     },
@@ -187,6 +191,8 @@ pub struct TranslationLine {
 pub struct TranslationPage {
     pub page: i32,
     pub whole_page: bool,
+    #[serde(default)]
+    pub scanned: bool,
     pub masks: Vec<[f32; 4]>,
     pub lines: Vec<TranslationLine>,
 }
@@ -225,6 +231,35 @@ pub(crate) fn test_pdfium() -> Pdfium {
             .expect("테스트용 PDFium 라이브러리를 불러오지 못했습니다.");
     });
     Pdfium::default()
+}
+
+fn backup_prefix(target:&Path)->String {
+    use sha2::{Digest,Sha256};
+    let key=Sha256::digest(target.file_name().unwrap_or_default().as_encoded_bytes());
+    format!("DalPDF-backup-{key:x}-")
+}
+
+// 같은 폴더에서 같은 원본에 대해 생성한 사본만 관리하고 가장 최근 사본은 유지한다.
+fn prune_backups(target:&Path,newest:&Path,keep:usize,days:u32,mib:u32) {
+    let prefix=backup_prefix(target);
+    let Some(dir)=target.parent() else {return};
+    let Ok(items)=fs::read_dir(dir) else {return};
+    let mut entries:Vec<_>=items.flatten().filter_map(|entry|{
+        let name=entry.file_name();
+        let id=name.to_str()?.strip_prefix(&prefix)?.strip_suffix(".pdf")?;
+        if id.len()!=6 || !id.bytes().all(|c|c.is_ascii_alphanumeric()) || !entry.file_type().ok()?.is_file(){return None;}
+        let meta=entry.metadata().ok()?;
+        Some((entry.path(),meta.modified().ok()?,meta.len()))
+    }).collect();
+    entries.sort_by_key(|(path,time,_)|std::cmp::Reverse((path==newest,*time)));
+    let mut total=0u64;
+    for (i,(path,time,size)) in entries.into_iter().enumerate(){
+        total=total.saturating_add(size);
+        let expired=days!=0 && time.elapsed().is_ok_and(|age|age.as_secs()>86400*u64::from(days));
+        if path!=newest && (i>=keep || expired || (mib!=0 && total>u64::from(mib)*1048576)){
+            let _=fs::remove_file(path);
+        }
+    }
 }
 
 fn snapshot(doc: &PdfDocument) -> Result<tempfile::NamedTempFile> {
@@ -403,6 +438,40 @@ fn hide_text(object: &mut PdfPageObject<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn dispatch<'a>(pdfium:&'a Pdfium, active:&mut Option<Session<'a>>, tabs:&mut std::collections::HashMap<String,Session<'a>>, request:Request)->Result<Value>{
+    let mut next=None;
+    let result=match request {
+        Request::CloseTab{path}=>{
+            if active.as_ref().is_some_and(|s|s.path==path){*active=None;}else{tabs.remove(&path);}
+            return Ok(Value::Null)
+        }
+        Request::SwitchTab{path}=>{
+            let tab=tabs.get(&path).ok_or("열려 있는 탭이 없습니다.")?;
+            let result=info(tab)?;
+            next=tabs.remove(&path);
+            result
+        }
+        Request::Open{..}|Request::OpenRecovery{..}=>handle(pdfium,&mut next,request)?,
+        Request::RecoveryFolders{dir}=>{
+            let mut paths=Vec::new();
+            if let Ok(items)=fs::read_dir(dir){
+                for entry in items.flatten(){
+                    if entry.file_type().is_ok_and(|t|t.is_dir()) && entry.file_name().to_string_lossy().starts_with("tab-") && entry.path().join(RECOVERY_META).is_file(){
+                        paths.push(entry.path());
+                    }
+                }
+            }
+            return Ok(json!(paths))
+        }
+        _=>return handle(pdfium,active,request),
+    };
+    if let Some(previous)=active.take(){
+        tabs.insert(previous.path.clone(),previous);
+    }
+    *active=next;
+    Ok(result)
 }
 
 pub fn handle<'a>(
@@ -697,17 +766,19 @@ pub fn handle<'a>(
             file.persist_noclobber(target).map_err(err)?;
             Ok(json!(true))
         }
-        Request::Save { path } => {
+        Request::Save { path } => handle(pdfium,state,Request::SaveManaged{path,keep:5,days:0,mib:0}),
+        Request::SaveManaged { path,keep,days,mib } => {
+            let mut backup_path=None;
             let target = Path::new(&path);
             if !s.doc.signatures().is_empty() && same_target(&path,&s.path) {
                 return Err("서명 원본과 다른 이름으로 저장하세요.".into());
             }
             if target.exists() {
-                let mut backup = tempfile::Builder::new().prefix("DalPDF-backup-").suffix(".pdf")
+                let mut backup = tempfile::Builder::new().prefix(&backup_prefix(target)).suffix(".pdf")
                     .tempfile_in(target.parent().ok_or("경로 오류")?).map_err(err)?;
                 std::io::copy(&mut fs::File::open(target).map_err(err)?, &mut backup).map_err(err)?;
                 backup.as_file().sync_all().map_err(err)?;
-                backup.keep().map_err(|e|format!("백업 보존 실패: {e}"))?;
+                backup_path=Some(backup.keep().map_err(|e|format!("백업 보존 실패: {e}"))?.1);
                 // Windows에서는 열린 원본의 파일 핸들을 먼저 놓아야 교체할 수 있습니다.
                 if cfg!(windows) {
                     let backing = snapshot(&s.doc)?;
@@ -716,6 +787,9 @@ pub fn handle<'a>(
                 }
             }
             save_atomic(pdfium, &s.doc, &path, password)?;
+            if let Some(newest)=backup_path {
+                prune_backups(target,&newest,keep.clamp(1,100),days,mib);
+            }
             s.path = path;
             info(s)
         }
@@ -927,7 +1001,7 @@ fn translation_document<'a>(pdfium:&'a Pdfium, session:&Session, path:&str, font
                 .as_image()
                 .map_err(err)?
                 .to_rgb8();
-            let scanned = source.text().map_err(err)?.all().trim().is_empty();
+            let scanned = translation.scanned || source.text().map_err(err)?.all().trim().is_empty();
             for mask in &translation.masks {
                 let x = (mask[0] * original.width() as f32 - 1.)
                     .floor()
@@ -1347,6 +1421,28 @@ pub fn library_path(base: &Path) -> PathBuf {
 mod tests {
     use super::*;
     #[test]
+    fn independent_tabs_and_managed_backups(){
+        let pdfium=test_pdfium();
+        let dir=tempfile::tempdir().unwrap();
+        let mut tabs=std::collections::HashMap::new();
+        let mut active=None;
+        let a=dir.path().join("a.pdf");
+        let b=dir.path().join("b.pdf");
+        fixture(&pdfium,&a,1);fixture(&pdfium,&b,2);
+        let path=a.to_string_lossy().to_string();
+        let other=b.to_string_lossy().to_string();
+        let mut run=|req|dispatch(&pdfium,&mut active,&mut tabs,req).unwrap();
+        run(Request::Open{path:path.clone(),password:None});
+        run(Request::InsertBlankPage{index:0});
+        assert_eq!(run(Request::Open{path:other.clone(),password:None})["undo"],false);
+        assert_eq!(run(Request::SwitchTab{path:path.clone()})["undo"],true);
+        assert_eq!(run(Request::Undo)["pages"].as_array().unwrap().len(),1);
+        run(Request::CloseTab{path:other});
+        for _ in 0..4 {run(Request::SaveManaged{path:path.clone(),keep:2,days:0,mib:0});}
+        assert_eq!(fs::read_dir(dir.path()).unwrap().flatten().filter(|e|e.file_name().to_string_lossy().starts_with(&backup_prefix(&a))).count(),2);
+        assert!(b.exists());
+    }
+    #[test]
     fn editing_encrypted_pages_keeps_protection_and_backup() {
         let pdfium = test_pdfium();
         let dir = tempfile::tempdir().unwrap();
@@ -1466,6 +1562,7 @@ mod tests {
             let pages = vec![
                 TranslationPage {
                     page: 0,
+                    scanned:false,
                     whole_page: true,
                     masks: vec![],
                     lines: vec![TranslationLine {
@@ -1479,6 +1576,7 @@ mod tests {
                 },
                 TranslationPage {
                     page: 1,
+                    scanned:false,
                     whole_page: false,
                     masks: vec![[0.09, 0.07, 0.12, 0.04]],
                     lines: vec![TranslationLine {

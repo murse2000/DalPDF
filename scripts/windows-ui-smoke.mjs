@@ -46,10 +46,14 @@ async function evaluate(send, expression) {
 const snapshot = `(() => {
     const page0 = document.querySelector('.pdf-page[data-page="0"]');
     return {
+        light: document.documentElement.classList.contains('light'),
+        floating: document.getElementById('selection-tools')?.hidden===false,
+        fullscreen: document.body.classList.contains('focus-reader'),
+        tabCount: document.querySelectorAll('#doc-tabs [aria-current]').length,
         rendered: Boolean(document.querySelector('.pdf-page > img')?.naturalWidth),
         welcome: document.getElementById('welcome')?.hidden===false && !document.querySelector('dialog[open]'),
         toolCount: document.querySelectorAll('.work-dialog[open] button').length,
-        idle: document.getElementById('busy')?.hidden,
+        idle: document.getElementById('busy')?.hidden && !document.getElementById('app')?.hasAttribute('aria-busy'),
         dialogOpen: document.getElementById('password-dialog')?.open ?? false,
         filename: document.getElementById('password-filename')?.textContent ?? '',
         errorHidden: document.getElementById('password-error')?.hidden ?? true,
@@ -179,6 +183,51 @@ try {
         const shot=await send('Page.captureScreenshot',{format:'png'});
         fs.writeFileSync(path.join(root,'artifacts','reader-preview.png'),Buffer.from(shot.result.data,'base64'));
     }
+    const key = async (key,ctrlKey=false,shiftKey=false)=>evaluate(send,'window.dispatchEvent(new KeyboardEvent("keydown",'+JSON.stringify({key,ctrlKey,shiftKey,bubbles:true})+'))');
+    await key('k',true);
+    if(!await evaluate(send,"Boolean(document.querySelector('.command-palette[open] input'))"))throw Error('명령 검색 실패');
+    await evaluate(send,"document.querySelector('.command-palette').close()");
+    await evaluate(send,"document.getElementById('preferences').click()");
+    if(!await evaluate(send,"Boolean(document.querySelector('.preferences select[name=theme]'))"))throw Error('환경 설정 실패');
+    await evaluate(send,"document.querySelector('.work-dialog[open]').close()");
+    await key('F11');
+    await waitFor(send,'집중 모드',state=>state.fullscreen);
+    await key('Escape');
+    await waitFor(send,'집중 모드 해제',state=>!state.fullscreen);
+    console.log('명령 검색, 환경 설정, 집중 모드 확인');
+    if(process.env.DALPDF_READER_QA){
+        const original=await evaluate(send,"localStorage.getItem('dalpdf.settings.v1')");
+        try {
+            for(const mode of ['spread','single','horizontal','continuous']){
+                await evaluate(send,`(()=>{
+                    document.getElementById('preferences').click();
+                    const fields=document.querySelector('.preferences');
+                    fields.querySelector('[name=theme]').value='light';
+                    fields.querySelector('[name=mode]').value='${mode}';
+                    fields.parentElement.querySelector('.primary').click();
+                })()`);
+                await waitFor(send,'보기 방식 '+mode,s=>s.rendered&&s.light&&s.idle);
+                await sleep(300);
+                const pages=await evaluate(send,"Array.from(document.querySelectorAll('.pdf-page'),e=>[+e.dataset.page,parseFloat(e.style.left),parseFloat(e.style.top)]).sort((a,b)=>a[0]-b[0])");
+                if(mode==='single'?pages.length!==1:pages.length<2||((mode==='continuous')!==(pages[0][2]!==pages[1][2])))throw Error('페이지 배치 오류 '+mode+' '+JSON.stringify(pages));
+                if(mode==='spread'){
+                    await checkAccessibility(send,'라이트 두 쪽 보기');
+                    const shot=await send('Page.captureScreenshot',{format:'png'});
+                    fs.writeFileSync(path.join(root,'artifacts','04spread.png'),Buffer.from(shot.result.data,'base64'));
+                }
+            }
+            await evaluate(send,`(()=>{
+                const letters=document.querySelectorAll('.pdf-page[data-page="0"] .text-layer span');
+                const range=new Range();range.setStartBefore(letters[0]);range.setEndAfter(letters[5]);
+                getSelection().removeAllRanges();getSelection().addRange(range);
+            })()`);
+            await waitFor(send,'선택 도구',s=>s.floating);
+            await evaluate(send,"getSelection().removeAllRanges()");
+            console.log('라이트 테마, 4가지 보기 방식, 선택 메뉴 확인');
+        } finally {
+            await evaluate(send,original===null?"localStorage.removeItem('dalpdf.settings.v1')":"localStorage.setItem('dalpdf.settings.v1',"+JSON.stringify(original)+")");
+        }
+    }
     const minimal = await evaluate(send, "document.getElementById('app').classList.contains('sidebar-collapsed') && document.getElementById('actions-menu').hidden");
     if (!minimal) throw Error('읽기 화면 초기 상태 오류');
     await evaluate(send, "document.getElementById('actions').click()");
@@ -205,6 +254,30 @@ try {
     const deleted = await waitFor(send, '페이지 삭제', state => state.idle && state.meta.includes('12페이지') && state.items === 12);
     console.log('페이지 삭제 확인:', JSON.stringify({meta: deleted.meta, items: deleted.items}));
 
+    const otherPath=path.join(root,'tests','sample.pdf');
+    await evaluate(send,'window.__dalpdfTest.openTab('+JSON.stringify(otherPath)+')');
+    await waitFor(send,'두 번째 탭',s=>s.idle&&s.tabCount===2&&s.undoDisabled&&s.docName==='sample.pdf');
+    if(process.env.DALPDF_READER_QA){
+     const [a,b]=await evaluate(send,"[...document.querySelectorAll('#doc-tabs [aria-current]')].map(el=>{const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})");
+     for(const [type,point] of [['mousePressed',a],['mouseMoved',b],['mouseReleased',b]])
+      await send('Input.dispatchMouseEvent',{type,...point,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
+     if(!await evaluate(send,"document.querySelector('#doc-tabs [aria-current]').title.endsWith('sample.pdf')"))throw Error('탭 순서 변경 실패');
+     console.log('탭 오른쪽 이동 확인');
+    }
+    await key('Tab',true);
+    await waitFor(send,'암호 탭 편집 이력',s=>s.docName.includes('encrypted.pdf')&&!s.undoDisabled&&!s.dialogOpen&&s.idle);
+    await key('Tab',true);
+    await waitFor(send,'두 번째 탭 재선택',s=>s.docName==='sample.pdf'&&s.idle);
+    await key('w',true);
+    await waitFor(send,'탭 닫기',s=>s.tabCount===1&&s.docName.includes('encrypted.pdf')&&s.idle);
+    await key('t',true,true);
+    await waitFor(send,'닫은 탭 복원',s=>s.tabCount===2&&s.docName==='sample.pdf'&&s.idle);
+    if(process.env.DALPDF_READER_QA){
+     const point=await evaluate(send,"(()=>{const r=document.querySelector('#doc-tabs [aria-current=true]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+     for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'middle',buttons:type==='mousePressed'?4:0,clickCount:1});
+    }else await key('w',true);
+    await waitFor(send,'원본 복귀',s=>s.tabCount===1&&s.docName.includes('encrypted.pdf')&&s.idle);
+    console.log('암호 인증 및 편집 이력 유지, 탭 닫기와 복원 확인');
     // 3. 테스트 API가 노출된 ui-smoke 빌드에서만 병합·문서 비교를 자동 실행합니다.
     const ready = await waitFor(send, 'ui-smoke 테스트 API', state => state.testApi);
     if (!ready.testApi) throw new Error('ui-smoke 테스트 API가 노출되지 않았습니다.');

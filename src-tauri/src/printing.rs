@@ -127,7 +127,7 @@ mod tests {
         }
         for translated in [false,true]{
             let temporary=temporary_pdf().unwrap();let path=temporary.to_path_buf();
-            let request=if translated {Request::SaveTranslation{path:path.to_string_lossy().into(),font:"gothic".into(),pages:vec![TranslationPage{
+            let request=if translated {Request::SaveTranslation{path:path.to_string_lossy().into(),font:"gothic".into(),pages:vec![TranslationPage{scanned:false,
                 page:0,whole_page:true,masks:vec![],lines:vec![TranslationLine{text:"인쇄 번역문".into(),x:55.,y:100.,width:300.,size:16.,color:[0,0,0]}],
             }]}} else {Request::PrintSnapshot{path:path.to_string_lossy().into()}};
             engine::handle(&pdfium,&mut session,request).unwrap();

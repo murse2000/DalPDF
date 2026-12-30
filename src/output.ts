@@ -39,6 +39,11 @@ export async function flatten(source:Source,dpi:number,quality:number,mask?:Rect
 }
 
 export type Marks={watermark?:string;header?:string;footer?:string;number?:boolean;stamp?:Uint8Array;rect?:Rect;ocr?:Map<number,PageText>};
+export function anchor(box:Rect,angle:number,x:number,y:number){
+ const [u,v]=angle===90?[box.w-y,x]:angle===180?[box.w-x,box.h-y]:angle===270?[y,box.h-x]:[x,y];
+ const origin={x:box.x+u,y:box.y+v};
+ return {...origin,rotate:{angle,origin}};
+}
 export async function mark(bytes:Uint8Array,marks:Marks,current:number,fontBytes:Uint8Array){
  const pdf=await PDF.load(bytes),font=pdf.embedFont(fontBytes);
  const image=marks.stamp?pdf.embedImage(marks.stamp):undefined;
@@ -46,18 +51,19 @@ export async function mark(bytes:Uint8Array,marks:Marks,current:number,fontBytes
   const {width,height}=page;
   const recognized=marks.ocr?.get(i);
   if(!recognized&&marks.ocr||image&&i!==current)continue;
-  if(page.rotation)throw Error('회전된 페이지의 좌표가 달라 작업을 중단했습니다.');
+  const box=page.getCropBox();
+  const at=(x:number,y:number)=>anchor({...box,w:box.width,h:box.height},page.rotation,x,y);
   if(image&&marks.rect){
    const {x,y,w,h}=marks.rect;
    const scale=Math.min(w*width/image.width,h*height/image.height);
-   page.drawImage(image,{x:x*width,y:(1-y)*height-image.height*scale,width:image.width*scale,height:image.height*scale});
+   page.drawImage(image,{...at(x*width,(1-y)*height-image.height*scale),width:image.width*scale,height:image.height*scale});
   }
-  if(marks.header)page.drawText(marks.header,{font,size:10,x:24,y:height-18});
-  if(marks.footer)page.drawText(marks.footer,{font,size:10,x:24,y:12});
-  if(marks.number)page.drawText(String(i+1),{font,size:10,x:width-36,y:12});
-  if(marks.watermark)page.drawText(marks.watermark,{font,size:Math.min(46,width*.7/marks.watermark.length),opacity:.22,x:width*.15,y:height*.5});
+  if(marks.header)page.drawText(marks.header,{font,size:10,...at(24,height-18)});
+  if(marks.footer)page.drawText(marks.footer,{font,size:10,...at(24,12)});
+  if(marks.number)page.drawText(String(i+1),{font,size:10,...at(width-36,12)});
+  if(marks.watermark)page.drawText(marks.watermark,{font,size:Math.min(46,width*.7/marks.watermark.length),opacity:.22,...at(width*.15,height*.5)});
   if(recognized)for(const {text,box:[x,y,,h]} of recognized.chars){
-   if(text.trim())page.drawText(text,{font,size:Math.max(1,h*height*.85),opacity:0,x:x*width,y:(1-y-h)*height});
+   if(text.trim())page.drawText(text,{font,size:Math.max(1,h*height*.85),opacity:0,...at(x*width,(1-y-h)*height)});
   }
  }
  return pdf.save({subsetFonts:true});
