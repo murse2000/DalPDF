@@ -7,6 +7,8 @@ import {errorMessage,toError} from './errors';
 type Block={page:number;index:number;source:string;text:string;language:string};
 type Correction={page:number;index:number;before:string;after:string};
 type Host={
+ currentPage:()=>number;
+ others:()=>{path:string,count:number,ocr:(page:number)=>string}[];
  ocr?:(page:number)=>string;
  api:<T>(request:Record<string,unknown>)=>Promise<T>;
  document:()=>{encrypted?:boolean;path:string;pages:unknown[];revision:number}|null;
@@ -36,8 +38,8 @@ export function createAssistant(host:Host){
  
  <nav class="assistant-tabs" aria-label="도우미 기능"><button data-tab="overview">핵심 안내</button><button data-tab="question">문서 질문</button><button data-tab="explain">쉽게 설명</button><button data-tab="compare">문서 비교</button><button data-tab="glossary">용어집</button></nav>
  <p id="assistant-status" role="status"></p><button id="assistant-cancel" hidden>AI 작업 취소</button>
- <section data-section="overview"><button id="overview-start" class="primary">핵심 안내 만들기</button><div><button id="overview-pdf" disabled>PDF 저장</button><button id="overview-md" disabled>Markdown 저장</button></div><div id="overview-results" class="ai-results"></div></section>
- <section data-section="question" hidden><form id="question-form"><label>문서에 질문하기<textarea id="question-input" rows="3" maxlength="500" placeholder="예: 이 제품의 동작 전압 범위는?" required></textarea></label><button id="question-start" class="primary">근거 찾아 답하기</button></form><div id="question-results" class="ai-results"></div></section>
+ <section data-section="overview"><select id="overview-scope" aria-label="요약 범위"><option value="all">전체 문서</option><option value="chapters">장별 · 목차 기준</option><option value="current">현재 쪽</option></select><button id="overview-start" class="primary">핵심 안내 만들기</button><div><button id="overview-pdf" disabled>PDF 저장</button><button id="overview-md" disabled>Markdown 저장</button></div><div id="overview-results" class="ai-results"></div></section>
+ <section data-section="question" hidden><form id="question-form"><label><input type="checkbox" id="all-tabs">열린 문서 전체에서 찾기</label><label>문서에 질문하기<textarea id="question-input" rows="3" maxlength="500" placeholder="예: 이 제품의 동작 전압 범위는?" required></textarea></label><button id="question-start" class="primary">근거 찾아 답하기</button></form><div id="question-results" class="ai-results"></div></section>
  <section data-section="explain" hidden><button id="explain-select">원문에서 선택하기</button><p id="explain-selection" class="hint">선택한 내용이 없습니다.</p><button id="explain-start" class="primary">선택 내용 쉽게 설명</button><div id="explain-results" class="ai-results"></div></section>
  <section data-section="compare" hidden><p class="hint">현재 문서 → 새 버전 PDF의 텍스트 비교</p><button id="compare-start" class="primary">비교할 PDF 선택</button><p id="compare-file" class="hint"></p><div id="compare-results" class="ai-results"></div></section>
  <section data-section="glossary" hidden><p class="hint">저장한 용어는 다음 번역에도 적용됩니다.</p>
@@ -64,28 +66,29 @@ export function createAssistant(host:Host){
   status('AI 작업을 취소하는 중…');await invoke('cancel_translation');
   status('취소했습니다. 완료된 결과는 유지됩니다.');
  }
- async function allPages(job:number,path?:string,password?:string):Promise<TextPage[]>{
+ async function allPages(job:number,path?:string,password?:string,allowEmpty=false):Promise<TextPage[]>{
   if(!path&&pages)return pages;
   const identity=host.document();let total=1;const result:TextPage[]=[];
   for(let start=0;start<total;start+=8){
    check(job);status(`문서 읽는 중 · ${start+1}${total>1?` / ${total}`:''}페이지`);
    const batch=await host.api<{total:number;pages:TextPage[]}>({op:'document_text',path:path??null,password:password??null,start,count:8});
    check(job);if(host.document()!==identity)throw new Error('문서가 변경되었습니다. 다시 시작해 주세요.');
-   total=batch.total;for(const p of batch.pages)result.push(!path&&!p.text.trim()?{...p,text:host.ocr?.(p.page)??p.text}:p);
+   total=batch.total;for(const p of batch.pages)result.push(!path?{...p,text:host.ocr?.(p.page)||p.text}:p);
   }
-  if(!path)pages=result;
-  if(result.every(p=>!p.text.trim()))throw new Error('추출할 텍스트가 없습니다. 문서 도구에서 OCR을 먼저 실행하세요.');
+  if(!path&&result.some(p=>p.text.trim()))pages=result;
+  if(!allowEmpty&&result.every(p=>!p.text.trim()))throw new Error('추출할 텍스트가 없습니다. 문서 도구에서 OCR을 먼저 실행하세요.');
   return result;
  }
  async function ai(kind:string,input:unknown,job:number){check(job);const result=await invoke<unknown>('assist',{kind,input});check(job);return result;}
- function answerCard(answer:Answer,sources:Source[],title?:string,externalPath?:string){
+ function answerCard(answer:Answer,sources:Source[],title?:string,externalPath?:string,paths?:Map<string,string>){
   const card=document.createElement('article');card.className='ai-card';
   if(title)card.append(text('h3',title));card.append(text('p',answer.answer));
   if(answer.example){const example=text('p',`이해를 돕는 예시 · 원문 외 설명\n${answer.example}`);example.className='ai-example';card.append(example);}
   for(const citation of answer.citations){
    const source=sources.find(s=>s.id===citation.id)!;
-   const link=button(`${source.id.startsWith('b')?'새 버전 · ':''}${source.page+1}페이지 · 원문 보기`,()=>{
-    if(externalPath&&source.id.startsWith('b'))void host.external(externalPath,source.page);
+   const path=paths?.get(source.id);
+   const link=button((path?path.split(/[\\/]/).pop()+' · ':'')+`${source.id.startsWith('b')?'새 버전 · ':''}${source.page+1}페이지 · 원문 보기`,()=>{
+    if(path)void host.external(path,source.page);else if(externalPath&&source.id.startsWith('b'))void host.external(externalPath,source.page);
     else void host.evidence(source.page,citation.quote);
    });
    link.className='evidence-link';card.append(link,text('blockquote',citation.quote));
@@ -93,22 +96,30 @@ export function createAssistant(host:Host){
   return card;
  }
  async function overview(){await run(async job=>{
-  const all=await allPages(job),sources=sourcesFor(all),container=$('overview-results');container.replaceChildren();
-  overviewResult={source_path:host.document()!.path,page_count:all.length,processed:0,total:0,complete:false,cards:[]};
+  const scope=$<HTMLSelectElement>('overview-scope').value;
+  const chapters=scope==='chapters'?(await host.api<{title:string,page:number,depth:number}[]>({op:'outline'})).filter(c=>c.depth===0&&Number.isInteger(c.page)).sort((a,b)=>a.page-b.page):[];
+  if(scope==='chapters'&&!chapters.length)throw Error('목차가 없는 문서입니다. 전체 문서 또는 현재 쪽을 선택하세요.');
+  const page=scope==='current'?host.currentPage():0;
+  const all=scope==='current'?[{page,text:host.ocr?.(page)||((await host.api<{pages:TextPage[]}>({op:'document_text',path:null,password:null,start:page,count:1})).pages[0]?.text??'')}]:await allPages(job);
+  const chapter=(p:number)=>chapters.filter(c=>c.page<=p).at(-1)?.title??'머리말';
+  const sources=sourcesFor(all),container=$('overview-results');
+  if(!sources.length)throw Error('요약할 글자가 없습니다. OCR을 먼저 실행하세요.');container.replaceChildren();
+  overviewResult={source_path:host.document()!.path,page_count:host.document()!.pages.length,selected_page:scope==='current'?page+1:undefined,processed:0,total:0,complete:false,cards:[]};
   const batches:Source[][]=[];let batch:Source[]=[],size=0;
-  for(const source of sources){if(size+source.text.length>3000){batches.push(batch);batch=[];size=0;}batch.push(source);size+=source.text.length;}
+  for(const source of sources){if(batch.length&&(size+source.text.length>3000||chapter(batch[0].page)!==chapter(source.page))){batches.push(batch);batch=[];size=0;}batch.push(source);size+=source.text.length;}
   if(batch.length)batches.push(batch);
   overviewResult.total=batches.length;
   let count=0;
   for(const [i,sources] of batches.entries()){
    status(`핵심 안내 작성 중 · ${i+1} / ${batches.length}구간`);
+   if(chapters.length&&(!i||chapter(batches[i-1][0].page)!==chapter(sources[0].page)))container.append(text('h2',chapter(sources[0].page)));
    const cards=checkedCards(await ai('overview',{sources},job),sources);
-   for(const card of cards){container.append(answerCard(card,sources,card.title));overviewResult.cards.push(exportCard(card,sources));count++;}
+   for(const card of cards){container.append(answerCard(card,sources,card.title));overviewResult.cards.push(exportCard(chapters.length?{...card,title:chapter(sources[0].page)+' · '+card.title}:card,sources));count++;}
    overviewResult.processed=i+1;
   }
   const skipped=all.filter(p=>!p.text.trim()).length;
   overviewResult.complete=true;
-  status(`전체 ${all.length}페이지 검토 완료 · ${count}개 카드${skipped?` · 텍스트 없는 ${skipped}페이지 제외`:''}`);
+  status(`${scope==='current'?'현재 '+(page+1):'전체 '+all.length}페이지 검토 완료 · ${count}개 카드${skipped?` · 텍스트 없는 ${skipped}페이지 제외`:''}`);
   if(!count)container.append(text('p','핵심 내용을 확인하지 못했습니다. 문서 질문으로 필요한 내용을 찾아보세요.'));
  });}
  async function saveOverview(format:'pdf'|'md'){
@@ -122,7 +133,22 @@ export function createAssistant(host:Host){
   catch(error){status(errorMessage(error));}finally{exporting=false;controls();}
  }
  async function question(){const query=$<HTMLTextAreaElement>('question-input').value.trim();if(!query)return;await run(async job=>{
-  const all=await allPages(job),sources=sourcesFor(all);status('질문의 관련 용어를 찾는 중…');
+  const multiple=$<HTMLInputElement>('all-tabs').checked;
+  const all=await allPages(job,undefined,undefined,multiple),sources=sourcesFor(all);
+  const paths=new Map<string,string>();
+  if(multiple){
+   for(const s of sources)paths.set(s.id,host.document()!.path);
+   for(const [i,tab] of host.others().entries()){
+    for(let page=0;page<tab.count;page+=8){
+     check(job);status('열린 문서 읽는 중 · '+(i+2)+'번째 문서 '+(page+1)+'쪽');
+     const data=await host.api<{pages:TextPage[]}>({op:'tab_read',path:tab.path,page});
+     for(const s of sourcesFor(data.pages.map(p=>({...p,text:tab.ocr(p.page)||p.text})))){
+      s.id='d'+i+s.id;paths.set(s.id,tab.path);sources.push(s);
+     }
+    }
+   }
+  }
+  status('질문의 관련 용어를 찾는 중…');
   const expansion=await ai('keywords',{question:query},job) as {keywords?:unknown};
   if(!Array.isArray(expansion.keywords)||expansion.keywords.some(k=>typeof k!=='string'))throw new Error('검색 용어를 생성하지 못했습니다. 다시 시도해 주세요.');
   const selected=retrieve(sources,query,expansion.keywords.slice(0,8).map(String));
@@ -130,8 +156,8 @@ export function createAssistant(host:Host){
   if(!selected.length){$('question-results').append(text('p','문서에서 확인되지 않음'));status('질문과 일치하는 원문 구간을 찾지 못했습니다.');return;}
   status('관련 원문을 읽고 답변하는 중…');
   const answer=checkedAnswer(await ai('question',{question:query,sources:selected},job),selected);
-  $('question-results').append(text('h3',query),answerCard(answer,selected));
-  status(`문서 ${all.length}페이지에서 관련 구간 검색 완료 · 인용문 대조 완료`);
+  $('question-results').append(text('h3',query),answerCard(answer,selected,undefined,undefined,paths));
+  status(`문서 ${multiple?host.others().length+1:1}개에서 관련 구간 검색 완료 · 인용문 대조 완료`);
  });}
  async function explain(){const selection=host.selection();if(!selection.text.trim()){host.toast('원문에서 문장이나 문단을 먼저 선택해 주세요.');return;}await run(async job=>{
   if(selection.text.length>3500)throw new Error('설명할 내용을 3,500자 이하로 선택해 주세요.');

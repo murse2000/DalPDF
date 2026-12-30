@@ -1,6 +1,6 @@
 import {choice,decode} from './copies';
 import {canvasFor,type Rect} from './output';
-export async function region(url:string,remove:boolean){
+export async function region(url:string,remove:boolean,title?:string){
  const canvas=await canvasFor(url),ctx=canvas.getContext('2d')!,original=ctx.getImageData(0,0,canvas.width,canvas.height);
  canvas.className='selection-sheet';
  const point=(e:PointerEvent)=>{
@@ -16,7 +16,7 @@ export async function region(url:string,remove:boolean){
   ctx.fillRect(x*canvas.width,y*canvas.height,w*canvas.width,h*canvas.height);
  };
  canvas.onpointerup=()=>{start=undefined};
- if(await choice(remove?'삭제할 영역을 드래그하세요 · 현재 쪽':'서명·도장 위치와 크기를 드래그하세요',['영역 선택'],canvas)!==0)return;
+ if(await choice(title??(remove?'삭제할 영역을 드래그하세요 · 현재 쪽':'서명·도장 위치와 크기를 드래그하세요'),['영역 선택'],canvas)!==0)return;
  if(!rect||rect.w<.005||rect.h<.005)throw Error('영역을 다시 선택하세요.');
  return rect;
 }

@@ -40,9 +40,9 @@ export function encode(bytes:Uint8Array){
  return btoa(parts.join(''));
 }
 export const decode=(data:string)=>Uint8Array.from(atob(data),c=>c.charCodeAt(0));
-export async function writeCopy(path:string,bytes:Uint8Array,password=''){
+export async function writeCopy(path:string,bytes:Uint8Array,password='',redaction?:[number,number[]]){
  const data=encode(password?await protect(bytes,password):bytes);
- await invoke('pdf',{request:{op:'write_copy',path,data,password:password||null}});
+ await invoke('pdf',{request:{op:'write_copy',path,data,redaction,password:password||null}});
 }
 export async function exportPdf(operation:Record<string,unknown>,encrypted:boolean){
  const password=await protection(encrypted);

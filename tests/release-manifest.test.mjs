@@ -25,3 +25,22 @@ test('전체/경량 파일 모두 서명된 피드와 체크섬에 포함된다'
         assert.ok(hook.includes('${DALPDF_MODEL_SHA256}.gguf'));
     } finally { fs.rmSync(directory,{recursive:true,force:true}); }
 });
+
+import {pending,resume} from '../scripts/resume-release.mjs';
+test('배포 재시도는 검증된 파일을 건너뛰고 누락 파일만 업로드한다',async()=>{
+ const expected=new Map([['a','aa'],['b','bb']]);
+ const assets=[{name:'a',state:'uploaded',digest:'sha256:aa'}];
+ let calls=0;
+ await resume(expected,()=>assets,name=>{
+  assert.equal(name,'b');if(!calls++)throw Error('network');
+  assets.push({name,state:'uploaded',digest:'sha256:bb'});
+ },async()=>{});
+ assert.equal(calls,2);assert.deepEqual(pending(expected,assets),[]);
+ assert.throws(()=>pending(expected,[{...assets[0],digest:'sha256:other'}]));
+ assert.throws(()=>pending(expected,[{...assets[0],name:'other'}]));
+});
+test('전송 횟수 소진 후 누락된 파일이 있으면 공개하지 않는다',async()=>{
+ let calls=0;
+ await assert.rejects(resume(new Map([['a','aa']]),()=>[],()=>{calls++},async()=>{}),/미완료/);
+ assert.equal(calls,3);
+});

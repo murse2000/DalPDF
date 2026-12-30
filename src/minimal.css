@@ -111,3 +111,27 @@ button:focus-visible, input:focus-visible {outline:2px solid #aac9fb}
 .light .document-name #filename{color:#252932}
 .light #toolbar .reader-menu button[aria-pressed=true]{background:#e5edfd;color:#174779}
 #doc-tabs button[aria-current]{cursor:grab;touch-action:none;user-select:none}
+
+#viewport[data-tone=night] .pdf-page>img{filter:invert(.92) hue-rotate(180deg)}
+#viewport[data-tone=sepia] .pdf-page>img{filter:sepia(.5)}
+#viewport[data-margin] .pdf-page{clip-path:inset(0 var(--trim))}
+#toolbar .reader-menu{max-height:80vh;overflow:auto}
+#toolbar #find-menu{width:min(380px,90vw)}
+#hit-list button,.explorer-list>div button{display:block;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:100%}
+#hit-list button[aria-current=true]{background:#4888ff44}
+.text-layer .found{background:#ffe32688}
+.text-layer .target-hit{background:#ff7600ad}
+dialog.explorer{width:min(600px,90vw);max-height:92vh;overflow:auto}
+dialog.wide{width:94vw;max-width:94vw}
+.explorer-list{overflow:auto;max-height:68vh;margin:12px 0}
+.paired{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:10px}
+.paired section{height:70vh;overflow:auto}
+.paired select{max-width:45%}
+.paired input[type=number]{width:72px}
+.paired img{width:100%;display:block}
+.paired img[hidden]{display:none}
+.preferences label{overflow-wrap:anywhere}
+
+.sync-text{max-height:70vh;overflow:auto}
+.sync-text article{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-top:1px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+.sync-text article:hover{background:#528cee20}

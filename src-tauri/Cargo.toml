@@ -1,6 +1,6 @@
 [package]
 name = "dalpdf"
-version = "0.4.0"
+version = "0.7.0"
 edition = "2021"
 description = "달베어 PDF 뷰어 및 편집기"
 [build-dependencies]
@@ -20,7 +20,7 @@ zeroize = "1"
 sha2 = "0.10"
 tauri-plugin-updater = "2.11.0"
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_Storage_Xps"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_Storage_Xps"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.4", features = ["exception"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSObject"] }

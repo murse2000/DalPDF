@@ -44,8 +44,12 @@ async function evaluate(send, expression) {
 }
 
 const snapshot = `(() => {
+    if(!document.body||!document.getElementById('app'))return {};
     const page0 = document.querySelector('.pdf-page[data-page="0"]');
     return {
+        firstShown: Boolean(page0?.querySelector(':scope > img')?.naturalWidth),
+        paired: [...document.querySelectorAll('.paired img')].filter(i=>i.naturalWidth>0).length===2,
+        hit: Boolean(document.querySelector('.target-hit')),
         light: document.documentElement.classList.contains('light'),
         floating: document.getElementById('selection-tools')?.hidden===false,
         fullscreen: document.body.classList.contains('focus-reader'),
@@ -89,7 +93,7 @@ async function submitPassword(send, value) {
 async function checkAccessibility(send, label) {
     // axe-core를 여러 번 평가하므로 전역 선언 충돌을 막기 위해 함수 범위에서 실행합니다.
     await evaluate(send, `(() => { ${axeSource}\n; return true; })()`);
-    const violations = await evaluate(send, `axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa']}}).then(result => result.violations.map(v => ({id: v.id, impact: v.impact, nodes: v.nodes.length})))`);
+    const violations = await evaluate(send, `axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa']}}).then(result => result.violations.map(v => ({id: v.id, impact: v.impact, nodes: v.nodes.length,targets:v.nodes.slice(0,3).map(n=>n.target)})))`);
     console.log(`접근성 검사(${label}):`, JSON.stringify(violations));
     const serious = (violations ?? []).filter(v => v.impact === 'critical' || v.impact === 'serious');
     if (serious.length) throw new Error(`접근성 위반(${label}): ${JSON.stringify(serious)}`);
@@ -173,7 +177,7 @@ try {
     console.log('오답 재입력 확인:', wrong.errorText);
     await checkAccessibility(send, '오답 안내');
     await submitPassword(send, password);
-    const opened = await waitFor(send, '문서 열림', state => !state.dialogOpen && state.docName === 'encrypted.pdf' && state.meta.includes('12페이지') && state.meta.includes('암호 유지') && !state.workspaceHidden && state.pages > 0);
+    const opened = await waitFor(send, '문서 열림', state => !state.dialogOpen && state.docName === 'encrypted.pdf' && state.meta.includes('12페이지') && state.meta.includes('암호 유지') && !state.workspaceHidden && state.pages > 0 && state.rendered);
     console.log('암호 문서 열림 확인:', JSON.stringify({meta: opened.meta, items: opened.items, testApi: opened.testApi}));
     await checkAccessibility(send, '문서 화면');
 
@@ -196,6 +200,8 @@ try {
     await waitFor(send,'집중 모드 해제',state=>!state.fullscreen);
     console.log('명령 검색, 환경 설정, 집중 모드 확인');
     if(process.env.DALPDF_READER_QA){
+        await evaluate(send,"document.getElementById('jump').value='1';document.getElementById('jump-form').requestSubmit()");
+        await waitFor(send,'첫 쪽에서 보기 방식 검사',s=>s.firstShown);
         const original=await evaluate(send,"localStorage.getItem('dalpdf.settings.v1')");
         try {
             for(const mode of ['spread','single','horizontal','continuous']){
@@ -228,6 +234,16 @@ try {
             await evaluate(send,original===null?"localStorage.removeItem('dalpdf.settings.v1')":"localStorage.setItem('dalpdf.settings.v1',"+JSON.stringify(original)+")");
         }
     }
+    if(process.env.DALPDF_READER_QA){
+      await evaluate(send,"document.getElementById('find').click();document.getElementById('search').value='DalPDF';document.getElementById('search-form').requestSubmit()");
+      await waitFor(send,'단어 검색',s=>s.idle&&s.hit);
+      await evaluate(send,"document.getElementById('prior-hit').click();document.getElementById('find').click()");
+      await evaluate(send,"document.getElementById('browse').click()");
+      await evaluate(send,"document.querySelector('.explorer[open]').close()");
+      await evaluate(send,"document.getElementById('jump').value='1';document.getElementById('jump-form').requestSubmit()");
+      await waitFor(send,'첫 쪽 복귀',s=>s.firstShown);
+      console.log('검색 강조와 이전 결과, 문서 탐색 확인');
+    }
     const minimal = await evaluate(send, "document.getElementById('app').classList.contains('sidebar-collapsed') && document.getElementById('actions-menu').hidden");
     if (!minimal) throw Error('읽기 화면 초기 상태 오류');
     await evaluate(send, "document.getElementById('actions').click()");
@@ -240,6 +256,8 @@ try {
     const recognized = await evaluate(send, 'window.__dalpdfTest.smokeTools('+JSON.stringify(output)+')');
     if (!recognized.includes('HELLO') || !recognized.replace(/\s/g,'').includes('대한민국') || !fs.existsSync(output)) throw Error('OCR 오류: '+recognized);
     console.log('OCR 및 암호 저장 확인',recognized);
+    if(fs.existsSync(output+'.invalid.pdf')||!fs.existsSync(output+'.mask.pdf'))throw Error('삭제 영역 검증 실패');
+    fs.unlinkSync(output+'.mask.pdf');
     fs.unlinkSync(output);
     // 2. 페이지 관리: 회전, 빈 페이지 추가, 삭제 후 실행 취소 버튼 활성화를 확인합니다.
     await evaluate(send, `(() => { document.querySelector('.page-item[data-page="0"] [data-action="rotate-right"]').click(); return true; })()`);
@@ -258,6 +276,13 @@ try {
     await evaluate(send,'window.__dalpdfTest.openTab('+JSON.stringify(otherPath)+')');
     await waitFor(send,'두 번째 탭',s=>s.idle&&s.tabCount===2&&s.undoDisabled&&s.docName==='sample.pdf');
     if(process.env.DALPDF_READER_QA){
+     await evaluate(send,"document.getElementById('pair').click()");
+     await waitFor(send,'열린 두 문서 동시 표시',s=>s.paired);
+     await evaluate(send,"document.querySelector('.wide[open]').close()");
+     await evaluate(send,"document.getElementById('save-all').click()");
+     if(!await evaluate(send,"Boolean(document.querySelector('dialog[open] input[type=checkbox]:checked'))"))throw Error('저장할 문서 선택 실패');
+     await evaluate(send,"document.querySelector('dialog[open]').close()");
+     console.log('독립 분할 보기 및 일괄 저장 취소 확인');
      const [a,b]=await evaluate(send,"[...document.querySelectorAll('#doc-tabs [aria-current]')].map(el=>{const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})");
      for(const [type,point] of [['mousePressed',a],['mouseMoved',b],['mouseReleased',b]])
       await send('Input.dispatchMouseEvent',{type,...point,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
@@ -295,6 +320,13 @@ try {
     await submitPassword(send, password);
     const compared = await waitFor(send, '문서 비교', state => !state.dialogOpen && state.compareFile === '이전: encrypted.pdf → 새 버전: encrypted.pdf' && state.compareCards > 0, 60000);
     console.log('문서 비교 확인:', JSON.stringify({compareFile: compared.compareFile, compareCards: compared.compareCards}));
+    if(process.env.DALPDF_FORM_QA){
+        const form=path.join(root,'artifacts','form07.pdf');
+        await evaluate(send,'window.__dalpdfTest.openTab('+JSON.stringify(form)+')');
+        await waitFor(send,'한글 양식 사본',s=>s.idle&&s.docName==='form07.pdf'&&s.firstShown);
+        const url=await evaluate(send,"document.querySelector('.pdf-page[data-page=\"0\"]>img').src");
+        fs.writeFileSync(path.join(root,'artifacts','form07.png'),Buffer.from(url.split(',')[1],'base64'));
+    }
     if(process.env.DALPDF_PREVIEW){
         await send('Page.reload');
         await sleep(800);

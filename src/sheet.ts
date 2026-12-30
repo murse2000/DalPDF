@@ -8,17 +8,40 @@ export function rows(chars:TextChar[]){
   if(previous&&Math.abs(previous.y-y)<Math.max(.003,c.box[3]*.52))previous.chars.push(c);
   else lines.push({y,chars:[c]});
  }
- return lines.map(line=>{
+ const anchors:number[]=[];
+ const grouped=lines.map(line=>{
+  const starts:number[]=[];
   const cells=[''];let end=-1;
   for(const {text,box:[x,,w]} of line.chars.sort((a,b)=>a.box[0]-b.box[0])){
-   if(end>=0&&x-end>.023)cells.push('');
+   if(end<0||x-end>.023){
+    if(end>=0)cells.push('');
+    starts.push(x);
+    if(!anchors.some(a=>Math.abs(a-x)<.018))anchors.push(x);
+   }
    else if(end>=0&&x-end>.003)cells[cells.length-1]+=' ';
    cells[cells.length-1]+=text;end=x+w;
   }
-  return cells;
+  return {starts,cells};
+ });
+ anchors.sort((a,b)=>a-b);
+ const max=Math.max(0,...grouped.map(g=>g.cells.length));
+ if(anchors.length>Math.max(4,max*2))return grouped.map(g=>g.cells);
+ return grouped.map(({starts,cells})=>{
+  const row=anchors.map(()=>'');
+  starts.forEach((x,i)=>{const k=anchors.findIndex(a=>Math.abs(a-x)<.018);row[k]+=cells[i]});
+  return row;
  });
 }
-export function workbook(data:string[][]){
+export function workbook(data:string[][],merge=false){
+ const col=(i:number):string=>(i>=26?col(Math.floor(i/26)-1):'')+String.fromCharCode(65+i%26);
+ const merges:string[]=[];
+ if(merge)data.forEach((row,r)=>{
+  for(let i=0;i<row.length;i++)if(row[i].trim()){
+   let end=i;while(end+1<row.length&&!row[end+1].trim())end++;
+   if(end>i)merges.push('<mergeCell ref="'+col(i)+(r+1)+':'+col(end)+(r+1)+'"/>');
+   i=end;
+  }
+ });
  const xml=(s:string)=>strToU8('<?xml version="1.0" encoding="UTF-8"?>'+s);
  const esc=(s:string)=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  const main='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -29,6 +52,6 @@ export function workbook(data:string[][]){
   '_rels/.rels':link('officeDocument','xl/workbook.xml'),
   'xl/workbook.xml':xml(`<workbook xmlns="${main}" xmlns:r="${rel}"><sheets><sheet name="DalPDF" sheetId="1" r:id="rId1"/></sheets></workbook>`),
   'xl/_rels/workbook.xml.rels':link('worksheet','worksheets/sheet1.xml'),
-  'xl/worksheets/sheet1.xml':xml(`<worksheet xmlns="${main}"><sheetData>${cells}</sheetData></worksheet>`)
+  'xl/worksheets/sheet1.xml':xml(`<worksheet xmlns="${main}"><sheetData>${cells}</sheetData>${merges.length?'<mergeCells count="'+merges.length+'">'+merges.join('')+'</mergeCells>':''}</worksheet>`)
  });
 }

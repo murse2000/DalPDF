@@ -39,7 +39,7 @@ export function readerBar(icon:(name:string)=>string,tool:(id:string,name:string
    ${tool('open','folder-open','PDF 열기')}
    <div class="header-actions"></div>
    ${tool('print','printer','인쇄','disabled')}
-<hr>${tool("commands","command","명령 검색 · Ctrl+K")}
+<hr><button id="save-all">모두 저장…</button>${tool("commands","command","명령 검색 · Ctrl+K")}
 ${tool("preferences","settings","환경 설정")}
 ${tool("focus-mode","maximize","집중 모드 · F11")}
 ${tool("reopen","history","닫은 탭 복원")}
@@ -49,12 +49,13 @@ ${tool("close-tab","x","탭 닫기")}<hr><button id="check-update">${icon('refre
    ${tool('read','book-open','문서 읽기')}${tool('edit','mouse-pointer-2','내용 편집','disabled')}
    ${tool('highlight','highlighter','형광펜','aria-pressed="false"')}${tool('add-note','sticky-note','메모','aria-pressed="false"')}
    <hr>${tool('translate-panel','languages','번역')}${tool('assistant-panel','sparkles','문서 도우미')}
+   <button id="browse">목차 · 북마크 · 주석</button><button id="parallel">원문 · 번역 나란히</button><button id="area-ai">영역 번역</button><button id="pair">분할 보기</button><button id="paper">읽기 색상 · 여백</button>
    <div id="translation-views" hidden><button id="show-original" aria-pressed="true">원문 보기</button><button id="show-translated" aria-pressed="false">번역문 보기</button></div>
    <hr>${tool('split','scissors','PDF 쪼개기','disabled')}${tool('merge','combine','PDF 합치기','disabled')}${tool('add-blank-page','file-plus-2','빈 페이지 추가','disabled')}
    <hr>${tool('work-tools','layout-grid','문서 도구 · OCR','disabled')}
   </div>
   <div class="reader-menu" id="find-menu" hidden>
-   <form id="search-form"><input id="search" placeholder="문서에서 찾기" aria-label="문서에서 찾기"><button title="다음 검색 결과">${icon('arrow-down')}</button></form>
+   <form id="search-form"><input id="search" placeholder="문서에서 찾기" aria-label="문서에서 찾기"><button type="button" id="prior-hit" title="이전 검색 결과">↑</button><button title="다음 검색 결과">${icon('arrow-down')}</button></form><div id="hit-list"></div>
   </div>
   <span id="mode-label" hidden></span>
  </header>`;

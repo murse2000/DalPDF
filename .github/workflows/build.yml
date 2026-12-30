@@ -41,8 +41,14 @@ jobs:
       - run: cargo clean --manifest-path src-tauri/Cargo.toml --profile dev
       - if: runner.os == 'macOS'
         run: |
+          set -o pipefail
           test "$(uname -m)" = arm64
-          npm run app:build -- --bundles app,dmg
+          for attempt in 1 2 3; do
+            if npm run app:build -- --bundles app,dmg 2>&1 | tee "$RUNNER_TEMP/dmg.log"; then break; fi
+            grep -q 'Resource busy' "$RUNNER_TEMP/dmg.log" || exit 1
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 15))
+          done
           version=$(node -p 'require("./package.json").version')
           mkdir -p artifacts
           ditto src-tauri/target/release/bundle/macos/DalPDF.app artifacts/DalPDF.app
@@ -123,16 +129,17 @@ jobs:
       - name: 버전과 서명 파일 확인
         run: |
           node -e 'if(process.env.GITHUB_REF_NAME !== `v${require("./package.json").version}`)process.exit(1)'
-          node scripts/release-manifest.mjs
+          DALPDF_RELEASE_DATE="$(git show -s --format=%cI HEAD)" node scripts/release-manifest.mjs
       - name: 모든 파일 업로드 후 릴리즈 공개
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo '이미 존재하는 릴리즈는 변경하지 않습니다.'
-            exit 0
+            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true || exit 0
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "DalPDF $GITHUB_REF_NAME" --notes-file "releases/$GITHUB_REF_NAME.md"
           fi
-          gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag --title "DalPDF $GITHUB_REF_NAME" --notes-file "releases/$GITHUB_REF_NAME.md"
+          node scripts/resume-release.mjs
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
       - name: 공개 릴리즈 검증
         env:

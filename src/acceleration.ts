@@ -1,7 +1,9 @@
 import {invoke} from '@tauri-apps/api/core';
 import {errorMessage} from './errors';
 
-type Status={windows:boolean;gpu:boolean;busy:boolean;active:string|null};
+let speed='';
+export function measured(start:number,count:number){speed=(count*1000/Math.max(1,performance.now()-start)).toFixed(1)+'자/초'}
+type Status={resident?:number;size?:number;windows:boolean;gpu:boolean;busy:boolean;active:string|null};
 
 export function accelerationPanel(panel:HTMLElement){
  const section=document.createElement('details');
@@ -9,7 +11,9 @@ export function accelerationPanel(panel:HTMLElement){
  panel.querySelector('.inspector-head')!.after(section);
  const label=section.querySelector('label')!,select=section.querySelector('select')!,status=section.querySelector('p')!;
  let changing=false,reading=false,last:Status|null=null,error='';
+ const details=document.createElement('p');details.className='hint';section.append(details);
  function render(value:Status){
+  details.textContent=[value.size?'모델 파일 '+value.size+' MiB':'',value.resident?'서버 실제 메모리 '+value.resident+' MiB':'',speed?'최근 번역 '+speed:''].filter(Boolean).join(' · ');
   last=value;label.hidden=!value.windows;select.value=value.gpu?'gpu':'cpu';select.disabled=changing||value.busy;
   status.textContent=error||(changing?'GPU와 설정을 확인하는 중…':value.active?`${value.active} · 모델 준비 완료`:value.windows?`${value.gpu?'GPU':'CPU'} 선택됨 · 다음 AI 작업에 적용`:'Mac · Metal 가속 사용');
  }

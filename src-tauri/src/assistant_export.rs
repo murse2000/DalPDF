@@ -8,6 +8,7 @@ pub struct Citation { pub page: usize, pub quote: String }
 pub struct Card { pub title: String, pub answer: String, pub citations: Vec<Citation> }
 #[derive(Clone, Deserialize)]
 pub struct Report {
+    pub selected_page: Option<usize>,
     pub source_path: String, pub page_count: usize, pub processed: usize,
     pub total: usize, pub complete: bool, pub cards: Vec<Card>,
 }
@@ -20,6 +21,9 @@ pub struct Request { pub path: String, pub format: Format, pub report: Report }
 fn error(e: impl std::fmt::Display) -> String { e.to_string() }
 fn source_name(report: &Report) -> &str { report.source_path.rsplit(['/', '\\']).next().unwrap_or(&report.source_path) }
 fn progress(report: &Report) -> String {
+    if let Some(page)=report.selected_page{
+        return format!("원문 {}페이지 · {} / {}구간 검토 완료",page,report.processed,report.total)
+    }
     if report.complete { format!("전체 {}페이지 검토 완료", report.page_count) }
     else { format!("일부 결과 - {} / {}구간 검토 완료 (전체 {}페이지)", report.processed, report.total, report.page_count) }
 }
@@ -130,7 +134,7 @@ pub fn export(pdfium: &Pdfium, request: Request) -> Result<serde_json::Value,Str
 mod tests {
     use super::*;
     fn fixture() -> Report {
-        Report { source_path:"DS_stm32g041f6.pdf".into(),page_count:128,processed:3,total:77,complete:false,
+        Report { selected_page:None,source_path:"DS_stm32g041f6.pdf".into(),page_count:128,processed:3,total:77,complete:false,
             cards:(0..9).map(|n|Card {title:format!("한글 핵심 안내 {} - 동작 전압과 사용 조건",n+1),
                 answer:"소자의 동작 전압은 1.7 V에서 3.6 V입니다. 전원 공급 조건과 각 주변장치의 허용 범위를 원문에서 함께 확인해야 합니다. ".repeat(4),
                 citations:vec![Citation {page:17,quote:"The STM32G041x6/x8 devices require a 1.7 V to 3.6 V operating supply voltage (VDD). 긴 원문 인용문도 페이지 끝에서 잘리지 않고 다음 페이지에 이어집니다. ".repeat(3)}]}).collect() }

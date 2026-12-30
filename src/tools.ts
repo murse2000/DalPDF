@@ -48,10 +48,10 @@ async function excel(h:Host){
  if(!data.length)throw Error('문자 인식을 먼저 실행하세요.');
  const editor=document.createElement('textarea');editor.rows=15;editor.wrap='off';
  editor.value=data.map(r=>r.join('\t')).join('\n');
- const body=form('<p>현재 쪽의 글자 간격으로 열을 추정합니다. 탭으로 열을 구분해 수정하세요.</p>');body.append(editor);
+ const body=form('<p>현재 쪽의 글자 간격으로 열을 추정합니다. 탭으로 열을 구분해 수정하세요.</p><label><input type="checkbox"> 셀 오른쪽의 빈 열을 병합 (추정)</label>');body.append(editor);
  if(await choice(h.encrypted?'암호 없는 Excel 파일로 저장됩니다':'표 확인 · 현재 쪽',['Excel 저장'],body)!==0)return;
  const path=await destination('표','xlsx');
- if(path)await writeCopy(path,workbook(editor.value.split('\n').map(r=>r.split('\t'))));
+ if(path)await writeCopy(path,workbook(editor.value.split('\n').map(r=>r.split('\t')),body.querySelector('input')!.checked));
 }
 async function scan(h:Host){
  const body=form('<label>인식 언어<select><option value="kor+eng">한국어 + 영어</option><option value="eng">영어</option><option value="chi_sim+eng">중국어 간체 + 영어</option><option value="jpn+eng">일본어 + 영어</option></select></label><label><input type="checkbox"> 기존 글자 수와 관계없이 강제 인식</label><p>기본값은 글자가 없거나 페이지 번호처럼 적은 쪽만 인식합니다.</p>');
@@ -76,13 +76,24 @@ async function compress(h:Host){
  if(await choice('작업본 '+Math.ceil(bytes.length/1024)+' → '+Math.ceil(result.length/1024)+' KB',['사본 저장'],img)===0)return result;
 }
 export async function tools(h:Host){
- const action=await choice('문서 도구',['PDF 압축','문자 인식','검색 가능한 PDF','번역 비교·수정','서명·도장','워터마크·쪽 번호','영역 영구 삭제','표 → Excel','일괄 처리']);
+ const action=await choice('문서 도구',['PDF 압축','문자 인식','검색 가능한 PDF','번역 비교·수정','서명·도장','워터마크·쪽 번호','영역 영구 삭제','표 → Excel','일괄 처리','양식 입력','여러 페이지 관리']);
  if(action===1)return scan(h);
  if(action===3)return h.compare();
  if(action===7)return excel(h);
  if(action===8)return batch();
+ if(action===9||action===10){
+  if(h.encrypted&&h.structured)throw Error('암호화된 문서의 양식과 목차 보존을 보장할 수 없어 중단했습니다.');
+  const {formDialog,arrangeDialog}=await import('./advanced-edit');
+  const {PDF}=await import('@libpdf/core'),pdf=await PDF.load(await h.bytes());
+  const data=action===9?await formDialog(pdf,await font()):await arrangeDialog(pdf,h.current);
+  if(!data)return;
+  const password=await protection(h.encrypted);if(password===null)return;
+  const path=await destination('DalPDF-편집');if(path){await writeCopy(path,data,password);h.status('사본을 저장했습니다.')}
+  return;
+ }
  if(![0,2,4,5,6].includes(action))return;
  if(h.structured&&await choice('사본의 서명·양식·책갈피가 유지되지 않을 수 있습니다.',['계속'])!==0)return;
+ let redaction:[number,number[]]|undefined;
  let bytes:Uint8Array|undefined,marks:Marks|undefined;
  if(action===0)bytes=await compress(h);
  if(action===2){
@@ -99,11 +110,12 @@ export async function tools(h:Host){
   const rect=await region(await h.render(h.current,1400),true);if(!rect)return;
   if(await choice('선택 영역을 지우고 전체 문서를 이미지로 저장합니다. 원본은 유지됩니다.',['새 사본 만들기'])!==0)return;
   await h.bytes();
+  redaction=[h.current,[rect.x,rect.y,rect.w,rect.h]];
   bytes=await flatten(h,180,1,rect);
  }
  if(marks)bytes=await mark(await h.bytes(),marks,h.current,await font());
  if(!bytes)return;
  const password=await protection(h.encrypted);if(password===null)return;
  const path=await destination('DalPDF-사본');
- if(path){await writeCopy(path,bytes,password);h.status('사본을 저장했습니다.')}
+ if(path){await writeCopy(path,bytes,password,redaction);h.status('사본을 저장했습니다.')}
 }

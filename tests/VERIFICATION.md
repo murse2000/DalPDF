@@ -265,3 +265,13 @@ Apple 공증 및 Windows Authenticode 서명은 미적용이며, 업데이트 �
 - Windows에서 `npm run build`와 `cargo build --offline --manifest-path src-tauri/Cargo.toml --features ui-smoke` 실행 후 PowerShell에서 `$env:DALPDF_READER_QA='1'; node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`로 추가 검사를 실행했다.
 - WebView2에서 암호 오류와 재입력, OCR과 암호 저장, 페이지 편집, 병합 및 비교, 명령 검색, 환경 설정, 집중 모드, 라이트 테마, 네 가지 보기 방식과 선택 메뉴 표시를 확인했다. 마우스로 탭 순서 변경 및 가운데 클릭 닫기, 단축키 전환·닫기·복원, 열린 암호 문서의 인증과 편집 이력 유지를 확인했다. 암호 입력, 오류 안내, 문서 화면, 라이트 두 쪽 보기에서 자동 접근성 검사 위반은 없었다.
 - macOS, 실제 설치 패키지, 물리 프린터 출력, 회전별 도장 위치의 육안 대조는 이번 검증에 포함하지 않았다.
+
+## 2026-12-31 v0.7.0 로컬 통합 검사
+
+- Windows에서 `npm test`의 Node 37개, Rust 32개, Vitest 62개 및 `npm run test:updater` 16개가 통과했다. `npm run check`, `npm run version:check`, UI 테스트용 빌드도 성공했다. Rust 기본 제외 8개 가운데 두 개는 아래에서 별도 실행했다.
+- v0.4.1에서 원본 지문 불일치 시 저장 거부와 기존 파일 유지, 배포 누락 파일 재시도 및 잘못된 체크섬 차단을 검사했다. `large_document_measurement`를 디버그 환경에서 실행해 120쪽 이미지 PDF를 열고 첫 쪽부터 120쪽까지 표본 페이지 8개를 렌더링했다. 릴리즈 성능 수치와 직접 비교하지 않았다.
+- v0.5.0에서 여러 검색 일치 위치, OCR 문자 인덱스, 이전 결과 이동, 목차 창, 독립 분할 보기 및 저장 취소를 검사했다. 첫 쪽 렌더링 완료를 기다리도록 WebView2 검사를 보강했다.
+- v0.6.0에서 같은 쪽 번호의 서로 다른 문서 인용, 현재 쪽 요약 내보내기, Excel 빈 열 및 선택 병합을 검사했다. 별도 Rust 테스트 `actual_model_assistant_tasks`로 두 출처의 3 V와 5 V를 구별하는 질문 및 핵심 안내 생성을 실행했다. 내장 모델은 Device B의 5 V 문장을 인용했다.
+- v0.7.0에서 이동 후 목차와 내부 링크의 페이지 참조, 범위 복제와 회전, 한글 및 체크박스 값 재열기를 검사했다. Windows 앱이 양식 사본을 렌더링한 이미지에서도 한글과 체크 표시를 확인했다. 가려진 영역의 암호화 사본은 저장되고 잘못된 영역의 저장은 거부됐다.
+- 확장 UI 재현 시 `$env:DALPDF_FORM_QA='1'`을 지정해 `npx vitest run tests/reader-upgrades.test.ts`로 양식 예시를 만든다. `npm run build`, `cargo build --offline --manifest-path src-tauri/Cargo.toml --features ui-smoke` 후 `$env:DALPDF_READER_QA='1'`을 추가로 설정하고 `node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`를 실행한다. 암호 대화상자, 오류 안내, 문서 화면, 라이트 두 쪽 보기에서 자동 접근성 위반이 없었다.
+- macOS DMG와 GitHub 실제 업로드 재시도, 설치본의 정상 종료 후 세션 복원, 실제 Excel 표시, 임의의 다단 표 정확도, GPU별 메모리·속도, 모든 OCR 언어의 영역 번역 품질은 별도 확인 대상이다. 구조 보존 테스트는 참조 기반 목차와 내부 링크 예시이며 서명의 유효성을 보장하지 않는다.

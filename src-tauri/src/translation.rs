@@ -143,12 +143,26 @@ pub fn cancel_translation(state: tauri::State<'_, Translator>) {
     state.stop();
 }
 
+#[cfg(windows)]
+fn resident(child:&std::process::Child)->Option<usize>{
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo,PROCESS_MEMORY_COUNTERS};
+    let mut counters=PROCESS_MEMORY_COUNTERS::default();
+    // Child owns this handle for the entire synchronous read.
+    let ok=unsafe{GetProcessMemoryInfo(child.as_raw_handle(),&mut counters,std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32)};
+    (ok!=0).then_some(counters.WorkingSetSize/1048576)
+}
+#[cfg(not(windows))]
+fn resident(child:&std::process::Child)->Option<usize>{
+    let output=std::process::Command::new("ps").args(["-o","rss=","-p",&child.id().to_string()]).output().ok()?;
+    Some(std::str::from_utf8(&output.stdout).ok()?.trim().parse::<usize>().ok()?/1024)
+}
 fn acceleration_status(state: &Translator) -> Result<Value, String> {
     let mut process = state.process.lock().map_err(|e| e.to_string())?;
     let active = process.as_mut().filter(|p| p.ready).and_then(|p| {
         if p.child.try_wait().ok().flatten().is_none() { Some(p.label.clone()) } else { None }
     });
-    Ok(json!({"windows":cfg!(target_os="windows"),"gpu":state.gpu.load(Ordering::SeqCst),"busy":state.busy.load(Ordering::SeqCst),"active":active}))
+    Ok(json!({"windows":cfg!(target_os="windows"),"gpu":state.gpu.load(Ordering::SeqCst),"busy":state.busy.load(Ordering::SeqCst),"active":active,"resident":process.as_ref().and_then(|p|resident(&p.child)),"size":state.model.metadata().ok().map(|m|m.len()/1048576)}))
 }
 
 #[tauri::command]

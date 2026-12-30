@@ -80,6 +80,8 @@ pub enum Request {
         password: Option<String>,
     },
     Info,
+    Outline,
+    TabRead { path:String, page:i32, width:Option<i32> },
     DocumentText { path: Option<String>, password: Option<String>, start: i32, count: i32 },
     TranslationBackground {
         page: i32,
@@ -154,7 +156,7 @@ pub enum Request {
 
     CopySource,
     ProtectedSource { operation: Box<Request> },
-    WriteCopy { path: String, data: String, password: Option<String> },
+    WriteCopy { path: String, data: String, password: Option<String>, redaction:Option<(i32,[f64;4])> },
     PrintSnapshot { path: String },
     SaveTranslation {
         path: String,
@@ -197,7 +199,33 @@ pub struct TranslationPage {
     pub lines: Vec<TranslationLine>,
 }
 
+fn verify_redaction(copy:&PdfDocument,page:i32,[x,y,w,h]:[f64;4])->Result<()>{
+    let invalid="삭제 영역 검증에 실패하여 사본 저장을 중단했습니다.";
+    for p in copy.pages().iter(){
+        if p.objects().len()!=1 || !p.annotations().is_empty() || !p.text().map_err(err)?.all().is_empty()
+            || p.objects().get(0).map_err(err)?.as_image_object().is_none(){return Err(invalid.into())}
+    }
+    let target=copy.pages().get(page).map_err(err)?;
+    let object=target.objects().get(0).map_err(err)?;
+    let pixels=object.as_image_object().ok_or(invalid)?.get_raw_image().map_err(err)?.to_rgb8();
+    let (width,height)=(pixels.width() as f64,pixels.height() as f64);
+    let (a,b,c,d)=((x*width).floor() as u32,(y*height).floor() as u32,((x+w)*width).ceil() as u32,((y+h)*height).ceil() as u32);
+    if a>=c||b>=d||c>pixels.width()||d>pixels.height(){return Err(invalid.into())}
+    for row in b..d{for col in a..c{
+        if pixels.get_pixel(col,row).0!=[0,0,0]{return Err(invalid.into())}
+    }}
+    Ok(())
+}
+
+fn fingerprint(path:&str)->Option<[u8;32]> {
+    use sha2::{Sha256,Digest};
+    let mut hash=Sha256::new();
+    std::io::copy(&mut fs::File::open(path).ok()?,&mut hash).ok()?;
+    Some(hash.finalize().into())
+}
+
 pub struct Session<'a> {
+    original:Option<[u8;32]>,
     pub doc: PdfDocument<'a>,
     path: String,
     // 마지막 Arc가 해제될 때 평문 암호를 0으로 덮어씁니다.
@@ -441,8 +469,19 @@ fn hide_text(object: &mut PdfPageObject<'_>) -> Result<()> {
 }
 
 pub fn dispatch<'a>(pdfium:&'a Pdfium, active:&mut Option<Session<'a>>, tabs:&mut std::collections::HashMap<String,Session<'a>>, request:Request)->Result<Value>{
+    if let Request::Save{path}|Request::SaveManaged{path,..}=&request{
+        if tabs.keys().any(|p|same_target(p,path)){return Err("다른 탭에서 사용 중인 파일입니다.".into())}
+    }
     let mut next=None;
     let result=match request {
+        Request::TabRead{path,page,width}=>{
+            let req=match width {Some(width)=>Request::Render{page,width},None=>Request::DocumentText{path:None,password:None,start:page,count:8}};
+            if active.as_ref().is_some_and(|s|s.path==path){return handle(pdfium,active,req)}
+            let mut other=Some(tabs.remove(&path).ok_or("열려 있는 문서가 없습니다.")?);
+            let result=handle(pdfium,&mut other,req);
+            if let Some(session)=other{tabs.insert(path,session);}
+            return result
+        }
         Request::CloseTab{path}=>{
             if active.as_ref().is_some_and(|s|s.path==path){*active=None;}else{tabs.remove(&path);}
             return Ok(Value::Null)
@@ -496,7 +535,7 @@ pub fn handle<'a>(
             }
             let password = password.map(|value| Arc::new(Zeroizing::new(value)));
             let next = Session {
-                doc,
+                original:fingerprint(&path),doc,
                 path,
                 password,
                 undo: Vec::new(),
@@ -535,7 +574,7 @@ pub fn handle<'a>(
             let password = password.map(|value| Arc::new(Zeroizing::new(value)));
             let next = Session {
                 doc,
-                path: meta.original_path,
+                original:None,path: meta.original_path,
                 password,
                 undo: Vec::new(),
                 redo: Vec::new(),
@@ -636,6 +675,15 @@ pub fn handle<'a>(
                 "data:image/png;base64,{}",
                 STANDARD.encode(bytes.into_inner())
             )))
+        }
+        Request::Outline => {
+            let entries:Vec<_>=s.doc.bookmarks().iter().map(|b|{
+                let mut depth=0;
+                let mut parent=b.parent();
+                while let Some(p)=parent{depth+=1;if depth>=32{break}parent=p.parent();}
+                json!({"depth":depth,"title":b.title().unwrap_or_default(),"page":b.destination().and_then(|d|d.page_index().ok())})
+            }).collect();
+            Ok(json!(entries))
         }
         Request::PageText { page } => {
             if !s.doc.permissions().can_extract_text_and_graphics().map_err(err)? {
@@ -746,13 +794,16 @@ pub fn handle<'a>(
             save_atomic(pdfium, &s.doc, &path, password)?;
             Ok(json!({"saved":true}))
         }
-        Request::WriteCopy { path, data, password } => {
+        Request::WriteCopy { path, data, password,redaction } => {
             let target = Path::new(&path);
             if target.exists() {return Err("새 파일 이름을 선택하세요.".into());}
             let bytes = STANDARD.decode(data).map_err(err)?;
             match target.extension().and_then(|v| v.to_str()).map(str::to_ascii_lowercase).as_deref() {
                 Some("pdf") => {
                     let copy = pdfium.load_pdf_from_byte_slice(&bytes, password.as_deref()).map_err(err)?;
+                    if let Some((page,rect))=redaction{
+                        verify_redaction(&copy,page,rect)?;
+                    }
                     if copy.pages().is_empty() || (password.is_some() && pdfium.load_pdf_from_byte_slice(&bytes,None).is_ok()) {
                         return Err("PDF 보호 또는 내용 검증에 실패했습니다.".into());
                     }
@@ -768,6 +819,9 @@ pub fn handle<'a>(
         }
         Request::Save { path } => handle(pdfium,state,Request::SaveManaged{path,keep:5,days:0,mib:0}),
         Request::SaveManaged { path,keep,days,mib } => {
+            if same_target(&path,&s.path) && (s.original.is_none() || fingerprint(&path)!=s.original){
+                return Err("원본이 변경되었거나 복구본입니다. 다른 이름으로 저장하세요.".into());
+            }
             let mut backup_path=None;
             let target = Path::new(&path);
             if !s.doc.signatures().is_empty() && same_target(&path,&s.path) {
@@ -790,6 +844,7 @@ pub fn handle<'a>(
             if let Some(newest)=backup_path {
                 prune_backups(target,&newest,keep.clamp(1,100),days,mib);
             }
+            s.original=fingerprint(&path);
             s.path = path;
             info(s)
         }
@@ -1420,6 +1475,20 @@ pub fn library_path(base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refuses_stale_save(){
+        let pdfium=test_pdfium();
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("test.pdf");
+        fixture(&pdfium,&file,1);
+        let path=file.to_string_lossy().into_owned();
+        let mut state=None;
+        handle(&pdfium,&mut state,Request::Open{path:path.clone(),password:None}).unwrap();
+        state.as_mut().unwrap().original=Some([0;32]);
+        let old=fs::read(&file).unwrap();
+        assert!(handle(&pdfium,&mut state,Request::Save{path}).is_err());
+        assert_eq!(fs::read(file).unwrap(),old);
+    }
     #[test]
     fn independent_tabs_and_managed_backups(){
         let pdfium=test_pdfium();
@@ -2569,7 +2638,8 @@ mod tests {
         let report = json!({"bytes":std::fs::metadata(&path).unwrap().len(),"pages":120,"open_ms":open_ms,"first_render_png_ms":first_ms,"sample_render_png_ms":samples});
         println!("{report}");
         std::fs::write(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/performance.json"),
+            std::env::var_os("DALPDF_PERFORMANCE_REPORT").map(std::path::PathBuf::from)
+                .unwrap_or_else(||Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/performance.json")),
             serde_json::to_string_pretty(&report).unwrap(),
         )
         .unwrap();

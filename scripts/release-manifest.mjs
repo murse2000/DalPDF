@@ -27,7 +27,7 @@ for (const [platform, name] of [
     lightweight.platforms[platform]={url:`https://github.com/murse2000/DalPDF/releases/download/v${version}/${name}`,signature};
 }
 const notesFile = `releases/v${version}.md`;
-const manifest = {version, notes:fs.readFileSync(notesFile,'utf8'), pub_date:new Date().toISOString(), platforms, lightweight};
+const manifest = {version, notes:fs.readFileSync(notesFile,'utf8'), pub_date:new Date(process.env.DALPDF_RELEASE_DATE||Date.now()).toISOString(), platforms, lightweight};
 fs.writeFileSync(path.join(directory,'latest.json'), JSON.stringify(manifest,null,2)+'\n');
 const files = [`DalPDF-${version}-arm64.dmg`, `DalPDF-${version}-arm64.app.tar.gz`, `DalPDF-${version}-arm64.app.tar.gz.sig`, `DalPDF-${version}-x64-setup.exe`, `DalPDF-${version}-x64-setup.exe.sig`, `DalPDF-${version}-arm64-light.app.tar.gz`, `DalPDF-${version}-arm64-light.app.tar.gz.sig`, `DalPDF-${version}-x64-light-setup.exe`, `DalPDF-${version}-x64-light-setup.exe.sig`, 'latest.json'];
 fs.writeFileSync(path.join(directory,'SHA256SUMS.txt'), (await Promise.all(files.map(async name => `${await hash(path.join(directory,name))}  ${name}`))).join('\n')+'\n');
