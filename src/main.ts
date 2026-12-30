@@ -114,7 +114,7 @@ const assistant=createAssistant({
  toast,
 });
 const checkForUpdates=initializeUpdater({isBusy:()=>busy||translating||assistant.running,hasUnsaved:()=>dirty||translationRevision!==savedTranslationRevision||[...parked.values()].some(t=>t.dirty||t.translationRevision!==t.savedTranslationRevision),setInstalling:value=>{busy=value;$('app').inert=value;},notify:message=>toast(message)});
-$('check-update').title='DalPDF · 0.7.0';
+$('check-update').title='DalPDF · 0.7.1';
 $('check-update').onclick=()=>void checkForUpdates(true);
 window.setTimeout(()=>void (prefs.updates?checkForUpdates():Promise.resolve()).then(()=>offerDefaultPdfApp({isBusy:()=>busy||translating||assistant.running,notify:toast})),5000);
 window.setInterval(()=>{if(prefs.updates)void checkForUpdates()},6*60*60*1000);

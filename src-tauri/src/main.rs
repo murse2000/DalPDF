@@ -33,7 +33,7 @@ struct PendingFile(Mutex<Option<String>>);
 fn startup_pdf(args: impl Iterator<Item=String>) -> Option<String> {
     let mut parts=Vec::new();
     for arg in args {
-        if arg.starts_with('-') {parts.clear();continue;}
+        if parts.is_empty() && arg.starts_with('-') {continue;}
         if std::path::Path::new(&arg).is_absolute(){parts.clear();}
         let pdf=arg.to_ascii_lowercase().ends_with(".pdf");
         parts.push(arg);
@@ -63,6 +63,14 @@ mod startup_tests {
         let missing=dir.path().join("없는 파일.pdf");
         let missing=missing.to_str().unwrap();
         assert_eq!(startup_pdf(missing.split(' ').map(str::to_owned)).as_deref(),Some(missing));
+    }
+    #[test]
+    fn hyphen_inside_absolute_path_is_part_of_filename() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("한글 폴더").join("보고서 - 최종.pdf");
+        let name=path.to_str().unwrap();
+        let args=std::iter::once("--open").chain(name.split(' ')).map(str::to_owned);
+        assert_eq!(startup_pdf(args).as_deref(),Some(name));
     }
     #[test]
     fn separate_paths_and_options_stay_separate(){
