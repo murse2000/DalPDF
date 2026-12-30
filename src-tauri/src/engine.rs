@@ -65,6 +65,10 @@ fn password_error(path: &str, password: Option<&str>) -> ApiError {
 
 fn open_document<'a>(pdfium: &'a Pdfium, path: &str, password: Option<&str>) -> Result<PdfDocument<'a>> {
     pdfium.load_pdf_from_file(path, password).map_err(|e| match e {
+        PdfiumError::IoError(io) if io.kind()==std::io::ErrorKind::NotFound=>{
+            let name=Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+            ApiError::message(format!("‘{name}’ 파일을 찾을 수 없습니다. PDF 열기에서 파일을 다시 선택해 주세요."))
+        }
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
             password_error(path, password)
         }

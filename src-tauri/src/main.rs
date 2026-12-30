@@ -27,6 +27,50 @@ enum Job {
 }
 struct Worker(mpsc::Sender<Job>);
 struct PendingFile(Mutex<Option<String>>);
+
+// Some Windows launchers pass a single absolute PDF path without quoting its spaces.
+// Only join fragments for an absolute path. Stop at the first PDF argument.
+fn startup_pdf(args: impl Iterator<Item=String>) -> Option<String> {
+    let mut parts=Vec::new();
+    for arg in args {
+        if arg.starts_with('-') {parts.clear();continue;}
+        if std::path::Path::new(&arg).is_absolute(){parts.clear();}
+        let pdf=arg.to_ascii_lowercase().ends_with(".pdf");
+        parts.push(arg);
+        if pdf {
+            if parts.len()>1 {
+                let joined=parts.join(" ");
+                let path=std::path::Path::new(&joined);
+                if path.is_absolute(){return Some(joined)}
+            }
+            return parts.pop()
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::startup_pdf;
+    #[test]
+    fn unquoted_korean_filename_with_spaces() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("한글 문서 최종.PDF");
+        std::fs::write(&path,b"fixture").unwrap();
+        let name=path.to_str().unwrap();
+        assert_eq!(startup_pdf(name.split(' ').map(str::to_owned)).as_deref(),Some(name));
+        assert_eq!(startup_pdf([name.to_string()].into_iter()).as_deref(),Some(name));
+        let missing=dir.path().join("없는 파일.pdf");
+        let missing=missing.to_str().unwrap();
+        assert_eq!(startup_pdf(missing.split(' ').map(str::to_owned)).as_deref(),Some(missing));
+    }
+    #[test]
+    fn separate_paths_and_options_stay_separate(){
+        let args=["--open","first document.pdf","second.pdf"];
+        assert_eq!(startup_pdf(args.into_iter().map(str::to_owned)).as_deref(),Some("first document.pdf"));
+        assert_eq!(startup_pdf(std::iter::empty()),None);
+    }
+}
 #[tauri::command]
 fn pending_file(state: tauri::State<'_, PendingFile>) -> Option<String> {
     state.0.lock().ok()?.take()
@@ -122,9 +166,7 @@ fn main() {
                 })?;
             app.manage(Worker(tx));
             app.manage(PendingFile(Mutex::new(
-                std::env::args()
-                    .skip(1)
-                    .find(|p| p.to_lowercase().ends_with(".pdf")),
+                startup_pdf(std::env::args().skip(1)),
             )));
             // 창 설정은 tauri.conf.json 대신 여기서 만들며, 자동화 테스트가 명시적으로
             // DALPDF_UI_DEBUG_PORT를 지정한 경우에만 WebView2 DevTools 포트를 엽니다.
