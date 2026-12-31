@@ -3,7 +3,7 @@ import {save} from '@tauri-apps/plugin-dialog';
 
 export function choice(title:string, actions:string[], body?:HTMLElement):Promise<number>{
  const dialog=document.createElement('dialog'),h=document.createElement('h2');
- dialog.className='work-dialog';h.textContent=title;dialog.append(h);
+ dialog.className='work-dialog';dialog.ariaLabel=title;h.textContent=title;dialog.append(h);
  if(body)dialog.append(body);
  const row=document.createElement('div');row.className='dialog-actions';
  [...actions,'취소'].forEach((text,i)=>{

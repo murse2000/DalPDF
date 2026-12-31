@@ -6,7 +6,8 @@ type AvailableUpdate = { version: string; notes: string };
 type Hooks = { isBusy: () => boolean; hasUnsaved: () => boolean; setInstalling: (value: boolean) => void; notify: (message: string, error?: boolean) => void };
 
 export function initializeUpdater(hooks: Hooks) {
-    let checking = false, installing = false;
+    let checking: Promise<void> | undefined;
+    let manualRequested = false, installing = false;
     let available: AvailableUpdate | null = null;
     let offered = "";
     const banner = document.createElement('aside');
@@ -50,9 +51,17 @@ export function initializeUpdater(hooks: Hooks) {
         };
     }
 
-    async function checkForUpdates(manual = false) {
-        if (checking || installing) return;
-        checking = true;
+    function checkForUpdates(manual = false) {
+        if (installing) return Promise.resolve();
+        // A manual check during the background request should still report its result.
+        manualRequested ||= manual;
+        return checking ??= runCheck().finally(() => {
+            checking = undefined;
+            manualRequested = false;
+        });
+    }
+
+    async function runCheck() {
         try {
             available = await invoke<AvailableUpdate | null>('check_update');
             banner.replaceChildren(); banner.hidden = !available;
@@ -60,11 +69,11 @@ export function initializeUpdater(hooks: Hooks) {
                 const message = document.createElement('span'); message.textContent = `DalPDF ${available.version} 새 버전이 있습니다.`;
                 const button = document.createElement('button'); button.className = 'button primary'; button.textContent = '업데이트 확인';
                 button.onclick = () => { void showConfirmation(); }; banner.append(message, button);
-                if (manual || offered !== available.version && !hooks.isBusy() && !hooks.hasUnsaved()) { offered=available.version; await showConfirmation(); }
-            } else if (manual) hooks.notify('현재 최신 버전을 사용하고 있습니다.');
+                if (manualRequested || offered !== available.version && !hooks.isBusy() && !hooks.hasUnsaved()) { offered=available.version; await showConfirmation(); }
+            } else if (manualRequested) hooks.notify('현재 최신 버전을 사용하고 있습니다.');
         } catch (error) {
-            if (manual) hooks.notify(`업데이트 확인 실패: ${errorMessage(error)}`, true);
-        } finally { checking = false; }
+            if (manualRequested) hooks.notify(`업데이트 확인 실패: ${errorMessage(error)}`, true);
+        }
     }
     return checkForUpdates;
 }

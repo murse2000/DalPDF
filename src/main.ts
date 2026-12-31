@@ -2,7 +2,7 @@ import {prefs,settings,theme,commandPalette} from './preferences';
 import './style.css';
 import {readerBar,bindMenus} from './shell';
 import './minimal.css';
-import {library,places,remember} from './library';
+import {library,places,remember,forget,pathKey,pdfPaths,type Place} from './library';
 import {choice,exportPdf,decode,writeCopy} from './copies';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -30,7 +30,7 @@ import { RecoveryManager } from './recovery';
 type PageSize = { width: number; height: number };
 type DocStructure = { bookmarks: number; forms: boolean; signatures: number };
 type Doc = { path: string; pages: PageSize[]; undo: boolean; redo: boolean; revision: number; editable: boolean; encrypted: boolean; structure?: DocStructure };
-type UiTestApi = { openTab:(path:string)=>Promise<void>; smokeTools:(path:string)=>Promise<string>; mergePDFs: (paths: string[]) => Promise<void>; compareWith: (path: string) => Promise<void> };
+type UiTestApi = { openTab:(path:string|string[])=>Promise<void>; smokeTools:(path:string)=>Promise<string>; mergePDFs: (paths: string[]) => Promise<void>; compareWith: (path: string) => Promise<void> };
 declare global { interface Window { __dalpdfTest?: UiTestApi } }
 type Obj = { display: [number,number,number,number]; index: number; kind: string; text: string | null; font: string | null; x: number; y: number; width: number; height: number; pixels: [number, number] | null };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -106,17 +106,25 @@ const assistant=createAssistant({
  hide:()=>{layout();go(current);},
  select:()=>{translatedView=false;viewControls();void mode(false).then(()=>{translationOpen=true;$('translation').hidden=false;layout();go(current);});},
  evidence:showEvidence,
- external:async(path,page)=>{await pickPDF(path);if(doc?.path===path)go(page);},
+ external:async(path,page)=>{await pickPDF(path);if(doc&&pathKey(doc.path)===pathKey(path))go(page);},
  askPassword:(path,incorrect)=>askPassword(path.split(/[\\/]/).pop()!,incorrect),
  occupied:()=>translating||busy,controls:translationControls,
  blocks:()=>[...translations].flatMap(([page,t])=>t.blocks.map((b,index)=>({page,index,source:textOf(b.chars),text:b.text,language:t.language}))),
  correct:changes=>{if(changes.length)translationRevision++;for(const c of changes){const block=translations.get(c.page)?.blocks[c.index];if(block)block.text=c.after;}setTranslationView(true);$('translation-result').textContent=translations.get(current)?.blocks.map(b=>b.text).join('\n\n')??'';},
  toast,
 });
-const checkForUpdates=initializeUpdater({isBusy:()=>busy||translating||assistant.running,hasUnsaved:()=>dirty||translationRevision!==savedTranslationRevision||[...parked.values()].some(t=>t.dirty||t.translationRevision!==t.savedTranslationRevision),setInstalling:value=>{busy=value;$('app').inert=value;},notify:message=>toast(message)});
-$('check-update').title='DalPDF · 0.7.1';
-$('check-update').onclick=()=>void checkForUpdates(true);
-window.setTimeout(()=>void (prefs.updates?checkForUpdates():Promise.resolve()).then(()=>offerDefaultPdfApp({isBusy:()=>busy||translating||assistant.running,notify:toast})),5000);
+const checkForUpdates=initializeUpdater({isBusy:()=>busy||opening||translating||assistant.running,hasUnsaved:()=>dirty||translationRevision!==savedTranslationRevision||[...parked.values()].some(t=>t.dirty||t.translationRevision!==t.savedTranslationRevision),setInstalling:value=>{busy=value;$('app').inert=value;},notify:message=>toast(message)});
+const appVersion='DalPDF · 0.8.0';
+const menuUpdate=$<HTMLButtonElement>('check-update'),welcomeUpdate=$<HTMLButtonElement>('welcome-update');
+menuUpdate.title=appVersion;
+const updateLabel='v'+appVersion.split(' · ')[1]+' · 업데이트 확인';
+welcomeUpdate.textContent=updateLabel;
+menuUpdate.onclick=welcomeUpdate.onclick=async()=>{
+ menuUpdate.disabled=welcomeUpdate.disabled=true;welcomeUpdate.textContent='업데이트 확인 중…';
+ try{await checkForUpdates(true)}
+ finally{menuUpdate.disabled=welcomeUpdate.disabled=false;welcomeUpdate.textContent=updateLabel}
+};
+window.setTimeout(()=>void (prefs.updates?checkForUpdates():Promise.resolve()).then(()=>offerDefaultPdfApp({isBusy:()=>busy||opening||translating||assistant.running,notify:toast})),5000);
 window.setInterval(()=>{if(prefs.updates)void checkForUpdates()},6*60*60*1000);
 $('assistant-panel').onclick=()=>void assistant.show();
 $('explain-selected').onmousedown=e=>e.preventDefault();
@@ -140,7 +148,8 @@ function evidenceLayer(page:number,el:HTMLElement){
  for(const c of evidence.chars){if(!c.text.trim())continue;const mark=document.createElement('span');mark.style.cssText=`left:${c.box[0]*100}%;top:${c.box[1]*100}%;width:${c.box[2]*100}%;height:${c.box[3]*100}%`;layer.append(mark);}
  el.append(layer);
 }
-function toast(text: string) { $('toast').textContent = text; $('toast').classList.add('visible'); window.setTimeout(() => $('toast').classList.remove('visible'), 5000); }
+let toastTimer:number|undefined;
+function toast(text: string) { window.clearTimeout(toastTimer); $('toast').textContent = text; $('toast').classList.add('visible'); toastTimer=window.setTimeout(() => $('toast').classList.remove('visible'), 5000); }
 async function task<T>(label: string, work: () => Promise<T>): Promise<T | undefined> {
  if (busy||opening) return;
  busy = true; $('busy').hidden = false; $('busy-label').textContent = label;
@@ -168,7 +177,7 @@ async function confirmPageRebuild(action: string): Promise<boolean> {
  if (!labels.length) return true;
  return await ask(`이 문서에는 문서 구조(${labels.join(', ')})가 있습니다. 페이지를 ${action}하면 디지털 서명이 무효가 되거나 양식·책갈피의 연결이 달라질 수 있습니다. 계속할까요?`, { title:'DalPDF', kind:'warning' });
 }
-const selectTab=library(path=>void pickPDF(path),path=>void closeTab(path));
+const selectTab=library(path=>void pickPDF(path),path=>void closeTab(path),place=>void pickPDF(place.path,place));
 const closed:string[]=[];
 function captureTab(){
  return {count:doc?.pages.length??0,current,zoom,fit,dirty,pageState,translations,recognized,translationCache,textCache,skippedTranslationPages,translationErrors,
@@ -202,11 +211,11 @@ async function closeTab(path:string){
  return true;
 }
 let opening=false;
-let pendingTab:string|undefined;
-async function showOpenedDocument(result:Doc,restored?:RecoveryManager){
+let openingQueue=Promise.resolve();
+async function showOpenedDocument(result:Doc,restored?:RecoveryManager,movedFrom?:Place){
  clearHits();const tab=parked.get(result.path);parked.delete(result.path);
  if(doc){textCache.clear();parked.set(doc.path,captureTab());}
- const last=places().find(p=>p.path===result.path)?.page??0;
+ const last=movedFrom?.page??places().find(p=>pathKey(p.path)===pathKey(result.path))?.page??0;
  translations=tab?.translations??new Map();recognized=tab?.recognized??new Map();translationCache=tab?.translationCache??new Map();
  textCache=tab?.textCache??new Map();translationErrors=tab?.translationErrors??new Map();skippedTranslationPages=tab?.skippedTranslationPages??new Set();
  recovery=restored??tab?.recovery??newRecovery();
@@ -221,6 +230,7 @@ async function showOpenedDocument(result:Doc,restored?:RecoveryManager){
  $<HTMLSelectElement>('translation-size-mode').value=translationAutoSize?'auto':'manual';
  for(const id of ['translation-source','translation-result','translation-status'])$(id).textContent='';
  pageState=tab?.pageState??new PageState();doc=result;current=tab?.current??Math.min(last,result.pages.length-1);
+ if(movedFrom)remember(result.path,current,movedFrom);
  $('translation-source-label').textContent='선택한 내용이 없습니다.';
  $('translation-result').textContent=translations.get(current)?.blocks.map(b=>b.text).join('\n\n')??'';
  zoom=tab?.zoom??(prefs.zoom||1);fit=tab?.fit??!prefs.zoom;dirty=tab?.dirty??false;
@@ -230,38 +240,84 @@ async function showOpenedDocument(result:Doc,restored?:RecoveryManager){
  $('viewport').scrollTop=tab?.top??Math.max(0,offsets[current]-20);$('viewport').scrollLeft=tab?.left??(prefs.mode==='horizontal'?left[current]-widths[current]/2-36:$('viewport').scrollLeft);
  schedule();
 }
-async function pickPDF(path?: string) {
- if(opening){if(path)pendingTab=path;return}
- if (busy || translating || assistant.running) return;
+const pdfFilters=[{name:'PDF',extensions:['pdf']}];
+function pickPDF(input?:string|string[],recent?:Place):Promise<void>{
+ // A second drop or OS open event can arrive while the password dialog is up.
+ openingQueue=openingQueue.then(()=>openBatch(input,recent)).catch(error=>toast(errorMessage(error)));
+ return openingQueue;
+}
+async function openBatch(input?:string|string[],recent?:Place){
+ if(busy||translating||assistant.running){toast('현재 작업을 마친 뒤 다시 열어 주세요.');return}
  opening=true;$('app').setAttribute('aria-busy','true');
- try {
-  const choice = path ?? await open({ filters:[{name:'PDF',extensions:['pdf']}],multiple:false });
-  if (typeof choice !== 'string'||doc?.path===choice)return;
-  if(doc&&dirty)try{await recovery.flush()}catch{recovery.schedule();toast('복구본을 기록하지 못했습니다. 저장 후 다시 시도하세요.');return}
-  if(parked.has(choice)){
-   generation++;
-   const result=await api<Doc>({op:'switch_tab',path:choice});
-   await showOpenedDocument(result);return;
+ try{
+  const selected=input??await open({filters:pdfFilters,multiple:true});
+  if(!selected)return;
+  const files=typeof selected==='string'?[selected]:pdfPaths(selected);
+  let skipped=0,failed=0,firstError='';
+  for(const [index,path] of files.entries()){
+   if(doc&&dirty&&pathKey(doc.path)!==pathKey(path)){
+    try{await recovery.flush()}catch{
+     recovery.schedule();toast('복구본을 기록하지 못했습니다. 저장 후 다시 시도하세요.');return;
+    }
+   }
+   $('busy-label').textContent=files.length>1?'PDF를 여는 중… '+(index+1)+' / '+files.length:'PDF를 여는 중…';
+   try{
+    if(!await openOne(path))skipped++;
+   }catch(error){
+    if(recent&&toError(error).code==='file_not_found'){
+     await locateRecent(recent);return;
+    }
+    failed++;
+    firstError||=errorMessage(error);
+   }
   }
-  let password:string|undefined;
-  for(;;){
-   let result:Doc|undefined, failure:unknown;
-   busy=true; $('busy').hidden=false; $('busy-label').textContent='PDF를 여는 중…';
-   try { result = await api<Doc>({op:'open',path:choice,...(password===undefined?{}:{password})}); }
-   catch(e){ failure=e; }
-   finally { busy=false; $('busy').hidden=true; }
-   if(result){ await showOpenedDocument(result); return; }
-   const error=toError(failure);
-   if(error.code!=='password_required'&&error.code!=='password_incorrect'){ toast(errorMessage(error)); return; }
-   const entered=await askPassword(choice.split(/[\\/]/).pop()!,error.code==='password_incorrect');
-   if(entered===null)return;
-   password=entered;
+  if(files.length===1&&failed)toast(firstError);
+  else if(files.length>1&&(failed||skipped)){
+   const summary=[(files.length-failed-skipped)+'개 열림'];
+   if(skipped)summary.push(skipped+'개 취소');
+   if(failed)summary.push(failed+'개 실패');
+   toast(summary.join(' · ')+(firstError?'\n'+firstError:''));
   }
- } finally {
-  opening=false;$('app').removeAttribute('aria-busy');thumbnails.schedule();
-  const next=pendingTab;pendingTab=undefined;
-  if(next&&next!==doc?.path)void pickPDF(next);
+ }finally{
+  opening=false;$('app').removeAttribute('aria-busy');schedule();thumbnails.schedule();
  }
+}
+async function openOne(path:string,movedFrom?:Place):Promise<boolean>{
+ const id=pathKey(path);
+ if(doc&&pathKey(doc.path)===id){
+  if(movedFrom)remember(doc.path,current,movedFrom);
+  return true;
+ }
+ const existing=[...parked.keys()].find(other=>pathKey(other)===id);
+ let password:string|undefined;
+ generation++;
+ for(;;){
+  let result:Doc;
+  busy=true;$('busy').hidden=false;
+  try{
+   result=await api<Doc>(existing?{op:'switch_tab',path:existing}:{op:'open',path,password});
+  }catch(error){
+   const {code}=toError(error);
+   if(code!=='password_required'&&code!=='password_incorrect')throw error;
+   busy=false;$('busy').hidden=true;
+   const entered=await askPassword(path.split(/[\\/]/).pop()!,code==='password_incorrect');
+   if(entered===null)return false;
+   password=entered;
+   continue;
+  }finally{busy=false;$('busy').hidden=true}
+  await showOpenedDocument(result,undefined,movedFrom);
+  return true;
+ }
+}
+async function locateRecent(place:Place){
+ const body=document.createElement('p');
+ body.className='missing-path';
+ body.textContent=place.path+'\n\n파일을 옮겼다면 새 위치에서 같은 PDF를 선택하세요. 마지막으로 읽은 쪽과 고정 상태를 이어갑니다.';
+ const action=await choice('파일을 찾을 수 없습니다',['새 위치 선택','목록에서 제거'],body);
+ if(action===1){forget(place.path);return}
+ if(action!==0)return;
+ const replacement=await open({title:'이동한 PDF 선택',filters:pdfFilters,multiple:false});
+ if(typeof replacement==='string')await openOne(replacement,place);
 }
 function update() {
  if (!doc) return;
@@ -319,7 +375,7 @@ function visibleRange() {
 }
 function schedule() { if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;void draw();});} }
 async function draw() {
- if (!doc) return;
+ if (!doc||opening) return;
  if (drawing) { redraw=true; return; }
  drawing=true;const gen=generation;
  try {
@@ -534,11 +590,11 @@ new ResizeObserver(()=>{
  const relative=($('viewport').scrollTop-offsets[current])/heights[current];
  layout(true);$('viewport').scrollTop=offsets[current]+relative*heights[current];schedule();
 }).observe($('viewport'));
-window.addEventListener('keydown',e=>{if(document.querySelector('dialog[open]'))return;if(isPrintShortcut(e)){e.preventDefault();void printDocument();return;}if(busy){if(e.metaKey||e.ctrlKey)e.preventDefault();return;}if(e.metaKey||e.ctrlKey){if(e.key==='Tab'){
+window.addEventListener('keydown',e=>{if(document.querySelector('dialog[open]'))return;if(isPrintShortcut(e)){e.preventDefault();void printDocument();return;}if(busy||opening){if(e.metaKey||e.ctrlKey)e.preventDefault();return;}if(e.metaKey||e.ctrlKey){if(e.key==='Tab'){
  const tabs=[...document.querySelectorAll<HTMLButtonElement>('#doc-tabs button[aria-current]')];
  if(tabs.length>1){e.preventDefault();const i=tabs.findIndex(b=>b.ariaCurrent==='true');tabs[(i+tabs.length+(e.shiftKey?-1:1))%tabs.length].click();}
  }if(e.key==='o'){e.preventDefault();void pickPDF();}if(e.key.toLowerCase()==='s'){e.preventDefault();void savePDF(e.shiftKey);}if(e.key==='f'&&doc){e.preventDefault();if($('find-menu').hidden)$('find').click();$<HTMLInputElement>('search').select();}if(e.key==='z'&&doc&&!(e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)){e.preventDefault();void mutate({op:e.shiftKey?'redo':'undo'});}}});
-getCurrentWindow().onDragDropEvent(e=>{if(e.payload.type==='over'||e.payload.type==='enter')$('drop').hidden=false;else $('drop').hidden=true;if(e.payload.type==='drop'){const path=e.payload.paths.find(p=>p.toLowerCase().endsWith('.pdf'));if(path)void pickPDF(path);}});
+getCurrentWindow().onDragDropEvent(e=>{if(e.payload.type==='over'||e.payload.type==='enter')$('drop').hidden=false;else $('drop').hidden=true;if(e.payload.type==='drop')void pickPDF(e.payload.paths);});
 function sessionTabs(){
  return [...document.querySelectorAll<HTMLButtonElement>('#doc-tabs [aria-current]')].map(b=>b.title);
 }
@@ -591,7 +647,11 @@ getCurrentWindow().onCloseRequested(async e=>{
 });
 window.addEventListener('unhandledrejection',e=>{e.preventDefault();void message(errorMessage(e.reason),{title:'DalPDF',kind:'error'});});
 
-async function openPending(){const path=await invoke<string|null>('pending_file');if(path)await pickPDF(path);}
+async function openPending(){
+ const paths=await invoke<string[]>('pending_files');
+ if(paths.length)await pickPDF(paths);
+ return paths.length>0;
+}
 async function restoreRecovery(recovery:RecoveryManager){
  if(!recovery.available)return false;
  const info=await recovery.status();if(!info)return false;
@@ -612,17 +672,17 @@ async function restoreRecovery(recovery:RecoveryManager){
  }
 }
 const recoveryReady=invoke<string|null>('recovery_dir').then(dir=>{recoveryRoot=dir;recovery.setDir(dir)}).catch(()=>{});
-void listen('open-document',()=>{void openPending();});
 void recoveryReady.then(async()=>{const root=recovery;
  await restoreRecovery(root);
  if(recoveryRoot){
   const dirs=await api<string[]>({op:'recovery_folders',dir:recoveryRoot}).catch(()=>[]);
   for(const dir of dirs){const manager=newRecovery();manager.setDir(dir);await restoreRecovery(manager);}
  }
- if(!doc)await openPending();
- if(prefs.restore&&!doc){
+ await listen('open-document',()=>{void openPending().catch(error=>toast(errorMessage(error)))});
+ const requested=await openPending();
+ if(prefs.restore&&!doc&&!requested){
   const session=JSON.parse(localStorage.getItem('dalpdf.tabs')??'null');
-  for(const path of session?.paths??[])if(typeof path==='string')await pickPDF(path);
+  if(Array.isArray(session?.paths))await pickPDF(session.paths);
   if(parked.has(session?.active))await pickPDF(session.active);
  }}).catch(error=>toast(errorMessage(error)));
 // ui-smoke 테스트 빌드에서만 WebView2 자동화용 테스트 API를 노출합니다.

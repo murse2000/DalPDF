@@ -275,3 +275,11 @@ Apple 공증 및 Windows Authenticode 서명은 미적용이며, 업데이트 �
 - v0.7.0에서 이동 후 목차와 내부 링크의 페이지 참조, 범위 복제와 회전, 한글 및 체크박스 값 재열기를 검사했다. Windows 앱이 양식 사본을 렌더링한 이미지에서도 한글과 체크 표시를 확인했다. 가려진 영역의 암호화 사본은 저장되고 잘못된 영역의 저장은 거부됐다.
 - 확장 UI 재현 시 `$env:DALPDF_FORM_QA='1'`을 지정해 `npx vitest run tests/reader-upgrades.test.ts`로 양식 예시를 만든다. `npm run build`, `cargo build --offline --manifest-path src-tauri/Cargo.toml --features ui-smoke` 후 `$env:DALPDF_READER_QA='1'`을 추가로 설정하고 `node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`를 실행한다. 암호 대화상자, 오류 안내, 문서 화면, 라이트 두 쪽 보기에서 자동 접근성 위반이 없었다.
 - macOS DMG와 GitHub 실제 업로드 재시도, 설치본의 정상 종료 후 세션 복원, 실제 Excel 표시, 임의의 다단 표 정확도, GPU별 메모리·속도, 모든 OCR 언어의 영역 번역 품질은 별도 확인 대상이다. 구조 보존 테스트는 참조 기반 목차와 내부 링크 예시이며 서명의 유효성을 보장하지 않는다.
+
+## 2026-12-31 여러 PDF 열기와 최근 문서 개선
+
+- v0.7.1에서 이어 작업한 Windows 로컬 개발 빌드다. `npm test`에서 Node 37개, Rust 37개, Vitest 71개가 통과했다. 기본 실행에서 제외하는 Rust 테스트는 8개다. `npm run test:updater` 17개와 `npm run check`, `npm run version:check`도 통과했다.
+- Windows WebView2에서 암호 PDF 두 개, 없는 파일, 같은 PDF의 경로 두 개를 실행 인수로 넘겼다. 첫 문서의 암호를 다시 입력한 뒤 두 번째 암호 입력을 취소했다. 탭 두 개가 열렸고 취소 한 건과 실패 한 건이 표시됐다. 편집한 암호 문서의 실행 취소 기록도 유지됐다.
+- 최근 문서에서 고정, 검색, Enter로 다시 열기를 확인했다. 임시 PDF를 닫은 뒤 실제로 파일 이름을 바꿨다. 예전 경로로 열면 새 위치를 선택하거나 항목을 제거할 수 있었고, 제거한 뒤에도 다른 문서는 열린 상태였다. 시작 화면과 최근 문서, 파일 위치 변경 안내를 포함해 검사한 7개 화면에서 axe의 WCAG 2 A·AA 자동 검사 위반이 없었다.
+- `npm run build` 후 `cargo build --offline --manifest-path src-tauri/Cargo.toml --features ui-smoke`로 빌드했다. PowerShell에서 `$env:DALPDF_READER_QA='1'`과 `$env:DALPDF_PREVIEW='1'`을 지정하고 `node scripts/windows-ui-smoke.mjs src-tauri/target/debug/dalpdf.exe`로 재현한다.
+- 파일 선택 창, 드롭 이벤트, 새 위치 연결의 성공·취소·오류 및 페이지·고정 상태 복원은 Vitest에서 모의 입력으로 검사했다. 설치본에서 실제 파일 선택 창과 드래그 앤 드롭 조작, macOS 실행은 별도 확인 대상이다.

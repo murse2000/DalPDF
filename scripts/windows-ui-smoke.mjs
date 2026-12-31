@@ -14,6 +14,7 @@ const exe = path.resolve(process.argv[2] ?? path.join(root, 'src-tauri/target/re
 const pdf = path.join(root, 'tests/encrypted.pdf');
 // 병합·비교 대상은 전체 권한이 있는 AES-256 암호 문서를 사용합니다.
 const otherPdf = path.join(root, 'tests/encrypted.pdf');
+const otherPath = path.join(root, 'tests/sample.pdf');
 const password = 'dalpdf-open';
 const port = Number(process.env.DALPDF_UI_PORT ?? 9265);
 const base = `http://127.0.0.1:${port}`;
@@ -119,6 +120,7 @@ function diagnostics() {
     }
 }
 
+let profile;
 let child = null;
 let socket = null;
 let appLogs = '';
@@ -129,7 +131,13 @@ try {
     // ui-smoke 빌드에서만 DALPDF_UI_DEBUG_PORT가 WebView2 DevTools 포트와 테스트 API를 엽니다.
     process.env.DALPDF_UI_DEBUG_PORT = String(port);
     console.log(`node ${process.version}, WebView2 debug port ${port}`);
-    child = spawn(exe, [pdf], {stdio: ['ignore', 'pipe', 'pipe']});
+    // Keep test history, pins and settings out of the regular WebView2 profile.
+    fs.mkdirSync(path.join(root,'artifacts'),{recursive:true});
+    profile = fs.mkdtempSync(path.join(root,'artifacts','webview-qa-'));
+    const inputs = process.env.DALPDF_READER_QA
+        ? [pdf, path.join(root,'tests','encrypted-restricted.pdf'), path.join(profile,'없는 문서.pdf'), otherPath, otherPath.toUpperCase()]
+        : [pdf];
+    child = spawn(exe, inputs, {stdio: ['ignore', 'pipe', 'pipe'],env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:profile}});
     child.stdout?.on('data', chunk => { appLogs = (appLogs + chunk).slice(-4000); });
     child.stderr?.on('data', chunk => { appLogs = (appLogs + chunk).slice(-4000); });
     const target = await (async () => {
@@ -171,12 +179,22 @@ try {
     // 1. 암호 대화상자: 잘못된 암호는 안내 후 재입력, 올바른 암호는 문서를 엽니다.
     const initial = await waitFor(send, '암호 대화상자', state => state.dialogOpen && state.filename === 'encrypted.pdf' && state.errorHidden);
     console.log('초기 대화상자 확인:', JSON.stringify({dialogOpen: initial.dialogOpen, filename: initial.filename}));
+    await evaluate(send,"localStorage.setItem('dalpdf-default-pdf-do-not-ask','true')");
     await checkAccessibility(send, '암호 대화상자');
     await submitPassword(send, 'wrong-password');
     const wrong = await waitFor(send, '잘못된 암호 안내', state => state.dialogOpen && !state.errorHidden && state.errorText === '암호가 올바르지 않습니다. 다시 입력해 주세요.');
     console.log('오답 재입력 확인:', wrong.errorText);
     await checkAccessibility(send, '오답 안내');
     await submitPassword(send, password);
+    if(process.env.DALPDF_READER_QA){
+        await waitFor(send,'다음 문서 암호',s=>s.dialogOpen&&s.filename==='encrypted-restricted.pdf'&&s.errorHidden);
+        if(await evaluate(send,"document.getElementById('password-input').value.length"))throw Error('다음 문서 암호가 비어 있지 않음');
+        await evaluate(send,"document.getElementById('password-cancel').click()");
+        await waitFor(send,'일괄 열기와 중복 제외',s=>s.idle&&s.tabCount===2&&s.docName==='sample.pdf'&&s.rendered&&s.toast.includes('2개 열림 · 1개 취소 · 1개 실패'));
+        await evaluate(send,"document.getElementById('close-tab').click()");
+        await waitFor(send,'처음 연 탭으로 복귀',s=>s.idle&&s.tabCount===1);
+        console.log('여러 실행 인수, 암호 취소, 파일 누락과 중복 제외 확인');
+    }
     const opened = await waitFor(send, '문서 열림', state => !state.dialogOpen && state.docName === 'encrypted.pdf' && state.meta.includes('12페이지') && state.meta.includes('암호 유지') && !state.workspaceHidden && state.pages > 0 && state.rendered);
     console.log('암호 문서 열림 확인:', JSON.stringify({meta: opened.meta, items: opened.items, testApi: opened.testApi}));
     await checkAccessibility(send, '문서 화면');
@@ -272,7 +290,6 @@ try {
     const deleted = await waitFor(send, '페이지 삭제', state => state.idle && state.meta.includes('12페이지') && state.items === 12);
     console.log('페이지 삭제 확인:', JSON.stringify({meta: deleted.meta, items: deleted.items}));
 
-    const otherPath=path.join(root,'tests','sample.pdf');
     await evaluate(send,'window.__dalpdfTest.openTab('+JSON.stringify(otherPath)+')');
     await waitFor(send,'두 번째 탭',s=>s.idle&&s.tabCount===2&&s.undoDisabled&&s.docName==='sample.pdf');
     if(process.env.DALPDF_READER_QA){
@@ -334,6 +351,40 @@ try {
         await checkAccessibility(send,'시작 화면');
         const shot=await send('Page.captureScreenshot',{format:'png'});
         fs.writeFileSync(path.join(root,'artifacts','welcome-preview.png'),Buffer.from(shot.result.data,'base64'));
+        if(!await evaluate(send,"document.getElementById('welcome-update').innerText.includes('업데이트 확인')"))throw Error('시작 화면 업데이트 확인 누락');
+        await evaluate(send,"document.getElementById('welcome-recent').click()");
+        await evaluate(send,"document.querySelector('.recent-pin').click()");
+        await checkAccessibility(send,'최근 문서');
+        const recent=await send('Page.captureScreenshot',{format:'png'});
+        fs.writeFileSync(path.join(root,'artifacts','recent-preview.png'),Buffer.from(recent.result.data,'base64'));
+        const result=await evaluate(send,`(()=>{
+            const search=document.querySelector('.recent-dialog input');
+            search.value='SAMPLE';search.dispatchEvent(new Event('input'));
+            const buttons=document.querySelectorAll('.recent-open');
+            if(buttons.length!==1||!buttons[0].title.endsWith('sample.pdf'))return false;
+            search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));return true;
+        })()`);
+        if(!result)throw Error('최근 문서 검색 실패');
+        await waitFor(send,'최근 문서에서 다시 열기',s=>s.idle&&s.docName==='sample.pdf'&&s.rendered);
+        console.log('시작 화면 버전, 최근 문서 고정과 검색 후 Enter로 열기 확인');
+
+        // Move only the disposable copy after its tab has closed.
+        const copy = path.join(profile,'임시 문서.pdf');
+        fs.copyFileSync(otherPath,copy,fs.constants.COPYFILE_EXCL);
+        await evaluate(send,'window.__dalpdfTest.openTab('+JSON.stringify(copy)+')');
+        await waitFor(send,'임시 사본 열기',s=>s.idle&&s.docName==='임시 문서.pdf'&&s.rendered);
+        await evaluate(send,"document.getElementById('close-tab').click()");
+        await waitFor(send,'임시 사본 닫기',s=>s.idle&&s.docName==='sample.pdf'&&s.tabCount===1);
+        fs.renameSync(copy,path.join(profile,'옮긴 문서.pdf'));
+        await evaluate(send,`document.querySelector('.header-actions button').click();
+            [...document.querySelectorAll('.recent-open')].find(b=>b.title===${JSON.stringify(copy)}).click()`);
+        await waitFor(send,'파일 위치 변경 안내',s=>s.toolCount===3);
+        await checkAccessibility(send,'파일 위치 변경');
+        await evaluate(send,"document.querySelector('.work-dialog[open] .dialog-actions button:nth-child(2)').click()");
+        await waitFor(send,'누락 항목 제거',s=>s.idle&&s.toolCount===0&&s.docName==='sample.pdf');
+        await evaluate(send,"document.querySelector('.header-actions button').click()");
+        if(await evaluate(send,"Boolean(document.querySelector('.recent-open[title$=\"임시 문서.pdf\"]'))"))throw Error('누락 항목이 남아 있음');
+        console.log('열린 문서 유지 및 옮긴 파일 안내와 기록 제거 확인');
     }
     console.log('DalPDF Windows UI smoke passed');
 } catch (error) {
@@ -342,7 +393,15 @@ try {
     process.exitCode = 1;
 } finally {
     try { socket?.close(); } catch {}
-    if (child && child.exitCode === null) child.kill();
+    if (child && child.exitCode === null) {
+        child.kill();
+        // The WebView2 subprocess needs a moment to release its profile after DalPDF exits.
+        await sleep(900);
+    }
+    if(profile&&path.dirname(profile)===path.join(root,'artifacts')&&path.basename(profile).startsWith('webview-qa-')){
+        try { await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200}); }
+        catch (error) { console.warn('WebView2 프로필 정리 대기 중',error.code); }
+    }
     for (const link of created) {
         try { fs.rmdirSync(link); } catch {}
     }

@@ -10,8 +10,9 @@ export function readerBar(icon:(name:string)=>string,tool:(id:string,name:string
  <section id="welcome" aria-label="시작">
   <img src="/dalpdf-icon.png" width="70" height="70" alt="">
   <h1>DalPDF</h1>
-  <p>PDF 파일을 여기에 놓으세요</p>
+  <p>PDF를 하나 또는 여러 개 끌어 놓으세요</p>
   <div class="start-actions">${tool('welcome-open','folder-open','PDF 열기','class="primary"')}${tool('welcome-recent','history','최근 문서')}</div>
+  <button id="welcome-update" type="button"></button>
  </section>
  <header id="toolbar" hidden>
   <div class="reader-left">

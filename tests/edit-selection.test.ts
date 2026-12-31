@@ -32,7 +32,7 @@ test.each(['resize','document','read'])('늦은 개체 응답을 문서 상태�
  const pending:Array<(value:unknown)=>void>=[];
  const object={index:0,kind:'text',text:'Operating voltage',font:'Helvetica',display:[.1,.1,.4,.03],x:60,y:700,width:240,height:24,pixels:null};
  native.invoke.mockImplementation(async(command:string,args?:{request:Record<string,unknown>})=>{
-  if(command==='pending_file')return 'fixture.pdf';
+  if(command==='pending_files')return ['fixture.pdf'];
   const request=args!.request;
   if(request.op==='open')return {...documentInfo,path:request.path};
   if(request.op==='text')return {...documentInfo,revision:1,undo:true};

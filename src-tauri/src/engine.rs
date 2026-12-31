@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ApiError {
     Message { message: String },
+    FileNotFound { message: String },
     PasswordRequired { path: String },
     PasswordIncorrect { path: String },
 }
@@ -29,7 +30,7 @@ impl ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Message { message } => f.write_str(message),
+            Self::Message { message } | Self::FileNotFound { message } => f.write_str(message),
             Self::PasswordRequired { .. } => f.write_str("암호가 필요한 PDF입니다."),
             Self::PasswordIncorrect { .. } => f.write_str("암호가 올바르지 않습니다."),
         }
@@ -67,7 +68,7 @@ fn open_document<'a>(pdfium: &'a Pdfium, path: &str, password: Option<&str>) -> 
     pdfium.load_pdf_from_file(path, password).map_err(|e| match e {
         PdfiumError::IoError(io) if io.kind()==std::io::ErrorKind::NotFound=>{
             let name=Path::new(path).file_name().unwrap_or_default().to_string_lossy();
-            ApiError::message(format!("‘{name}’ 파일을 찾을 수 없습니다. PDF 열기에서 파일을 다시 선택해 주세요."))
+            ApiError::FileNotFound { message: format!("‘{name}’ 파일을 찾을 수 없습니다. PDF 열기에서 파일을 다시 선택해 주세요.") }
         }
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
             password_error(path, password)
@@ -1479,6 +1480,15 @@ pub fn library_path(base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_pdf_returns_a_distinct_error() {
+        let pdfium = test_pdfium();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("없는 파일.pdf").to_string_lossy().into_owned();
+        let error = handle(&pdfium, &mut None, Request::Open { path, password: None }).unwrap_err();
+        assert!(error.to_string().contains("없는 파일.pdf"));
+        assert_eq!(serde_json::to_value(error).unwrap()["code"], "file_not_found");
+    }
     #[test]
     fn refuses_stale_save(){
         let pdfium=test_pdfium();

@@ -26,43 +26,46 @@ enum Job {
     PrintPassword(mpsc::Sender<Reply>),
 }
 struct Worker(mpsc::Sender<Job>);
-struct PendingFile(Mutex<Option<String>>);
+struct PendingFiles(Mutex<Vec<String>>);
 
-// Some Windows launchers pass a single absolute PDF path without quoting its spaces.
-// Only join fragments for an absolute path. Stop at the first PDF argument.
-fn startup_pdf(args: impl Iterator<Item=String>) -> Option<String> {
-    let mut parts=Vec::new();
+// Some Windows launchers pass absolute paths without quoting their spaces.
+// Finish each path at its PDF extension before collecting the next one.
+fn startup_pdfs(args: impl Iterator<Item=String>) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut parts = Vec::new();
     for arg in args {
-        if parts.is_empty() && arg.starts_with('-') {continue;}
-        if std::path::Path::new(&arg).is_absolute(){parts.clear();}
-        let pdf=arg.to_ascii_lowercase().ends_with(".pdf");
-        parts.push(arg);
-        if pdf {
-            if parts.len()>1 {
-                let joined=parts.join(" ");
-                let path=std::path::Path::new(&joined);
-                if path.is_absolute(){return Some(joined)}
+        if std::path::Path::new(&arg).is_absolute() {
+            parts.clear();
+        } else if parts.is_empty() {
+            if !arg.starts_with('-') && arg.to_ascii_lowercase().ends_with(".pdf") {
+                files.push(arg);
             }
-            return parts.pop()
+            continue;
+        }
+        let complete = arg.to_ascii_lowercase().ends_with(".pdf");
+        parts.push(arg);
+        if complete {
+            files.push(parts.join(" "));
+            parts.clear();
         }
     }
-    None
+    files
 }
 
 #[cfg(test)]
 mod startup_tests {
-    use super::startup_pdf;
+    use super::startup_pdfs;
     #[test]
     fn unquoted_korean_filename_with_spaces() {
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("한글 문서 최종.PDF");
         std::fs::write(&path,b"fixture").unwrap();
         let name=path.to_str().unwrap();
-        assert_eq!(startup_pdf(name.split(' ').map(str::to_owned)).as_deref(),Some(name));
-        assert_eq!(startup_pdf([name.to_string()].into_iter()).as_deref(),Some(name));
+        assert_eq!(startup_pdfs(name.split(' ').map(str::to_owned)),[name]);
+        assert_eq!(startup_pdfs([name.to_string()].into_iter()),[name]);
         let missing=dir.path().join("없는 파일.pdf");
         let missing=missing.to_str().unwrap();
-        assert_eq!(startup_pdf(missing.split(' ').map(str::to_owned)).as_deref(),Some(missing));
+        assert_eq!(startup_pdfs(missing.split(' ').map(str::to_owned)),[missing]);
     }
     #[test]
     fn hyphen_inside_absolute_path_is_part_of_filename() {
@@ -70,18 +73,28 @@ mod startup_tests {
         let path=dir.path().join("한글 폴더").join("보고서 - 최종.pdf");
         let name=path.to_str().unwrap();
         let args=std::iter::once("--open").chain(name.split(' ')).map(str::to_owned);
-        assert_eq!(startup_pdf(args).as_deref(),Some(name));
+        assert_eq!(startup_pdfs(args),[name]);
     }
     #[test]
     fn separate_paths_and_options_stay_separate(){
         let args=["--open","first document.pdf","second.pdf"];
-        assert_eq!(startup_pdf(args.into_iter().map(str::to_owned)).as_deref(),Some("first document.pdf"));
-        assert_eq!(startup_pdf(std::iter::empty()),None);
+        assert_eq!(startup_pdfs(args.into_iter().map(str::to_owned)),["first document.pdf","second.pdf"]);
+        assert!(startup_pdfs(std::iter::empty()).is_empty());
+    }
+    #[test]
+    fn multiple_absolute_paths_preserve_spaces_and_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("회의 자료 - 최종.PDF");
+        let second = dir.path().join("다음 문서.pdf");
+        let (a, b) = (first.to_str().unwrap(), second.to_str().unwrap());
+        let args = a.split(' ').chain(["--open", b, "relative.pdf"]);
+        assert_eq!(startup_pdfs(args.map(str::to_owned)), [a, b, "relative.pdf"]);
     }
 }
 #[tauri::command]
-fn pending_file(state: tauri::State<'_, PendingFile>) -> Option<String> {
-    state.0.lock().ok()?.take()
+fn pending_files(state: tauri::State<'_, PendingFiles>) -> Vec<String> {
+    let mut files = state.0.lock().unwrap_or_else(|error| error.into_inner());
+    std::mem::take(&mut *files)
 }
 // 저장하지 않은 편집본을 보관하는 앱 로컬 데이터 폴더입니다. 실제 입출력은 PDF 작업기가 처리합니다.
 #[tauri::command]
@@ -173,8 +186,8 @@ fn main() {
                     }
                 })?;
             app.manage(Worker(tx));
-            app.manage(PendingFile(Mutex::new(
-                startup_pdf(std::env::args().skip(1)),
+            app.manage(PendingFiles(Mutex::new(
+                startup_pdfs(std::env::args().skip(1)),
             )));
             // 창 설정은 tauri.conf.json 대신 여기서 만들며, 자동화 테스트가 명시적으로
             // DALPDF_UI_DEBUG_PORT를 지정한 경우에만 WebView2 DevTools 포트를 엽니다.
@@ -200,7 +213,7 @@ fn main() {
             pdf,
             export_overview,
             printing::print_document,
-            pending_file,
+            pending_files,
             recovery_dir,
             ui_test_enabled,
             updater::check_update,
@@ -221,10 +234,13 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = _event {
-                if let Some(path) = urls.first().and_then(|url| url.to_file_path().ok()) {
-                    if let Ok(mut pending) = _app.state::<PendingFile>().0.lock() {
-                        *pending = Some(path.to_string_lossy().into_owned());
-                    }
+                let files: Vec<_> = urls.iter().filter_map(|url| url.to_file_path().ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .filter(|path| path.to_ascii_lowercase().ends_with(".pdf"))
+                    .collect();
+                if !files.is_empty() {
+                    _app.state::<PendingFiles>().0.lock()
+                        .unwrap_or_else(|error| error.into_inner()).extend(files);
                     let _ = _app.emit("open-document", ());
                 }
             }

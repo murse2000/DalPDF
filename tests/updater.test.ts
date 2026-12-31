@@ -73,3 +73,16 @@ test('나중에 선택한 버전의 자동 확인창은 반복하지 않는다',
  expect(document.querySelector('dialog')).toBeNull();
  expect(mockedInvoke.mock.calls.every(call=>call[0]==='check_update')).toBe(true);
 });
+
+test('자동 확인 도중 수동 확인을 요청하면 기존 조회가 끝날 때까지 기다렸다가 결과를 알린다', async () => {
+    let finish!: (result: null) => void;
+    mockedInvoke.mockReturnValueOnce(new Promise(resolve => {finish = resolve}));
+    const check = start();
+    const automatic = check();
+    const manual = check(true);
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+    finish(null);
+    await Promise.all([automatic, manual]);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('현재 최신 버전을 사용하고 있습니다.');
+});
